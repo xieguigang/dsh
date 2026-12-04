@@ -37,11 +37,14 @@ Public Module UiSmokeTest
 
         Dim failures As Integer = 0
 
+        ' 冒烟测试会临时提权，结束后必须还原，否则下次正常启动的默认档位就被改掉了
+        Dim originalPolicy As SecurityPolicy = context.Security
+
         Try
             ' 冒烟测试无人值守，直接提到完全控制，避免权限弹窗把回合卡住
             Call context.SetSecurity(SecurityPolicy.FullControls)
 
-            Call report.AppendLine($"- 沙盒：FullControls（冒烟测试强制）")
+            Call report.AppendLine($"- 沙盒：FullControls（冒烟测试临时提权，结束还原为 {originalPolicy}）")
             Call report.AppendLine()
 
             Await Task.Delay(BootDelayMs)
@@ -90,7 +93,100 @@ Public Module UiSmokeTest
                 Call report.AppendLine()
             End If
 
-            ' 2. 切到技能视图，确认详情面板能渲染
+            ' 2. 权限弹窗：启动时不可见；收到请求时字段完整；点「允许」能把决定送回宿主
+            Dim bootModal As String = Await EvalAsync(webView, "
+                (() => {
+                    const backdrop = document.getElementById('permissionBackdrop');
+                    return JSON.stringify({
+                        visible: !!backdrop && getComputedStyle(backdrop).display !== 'none'
+                    });
+                })()")
+
+            Dim bootModalInfo As JsonNode = JsonNode.Parse(If(bootModal, "null"))
+
+            failures += Check(report, "启动时没有弹出权限框",
+                              bootModalInfo IsNot Nothing AndAlso Not bootModalInfo("visible").GetValue(Of Boolean)(),
+                              bootModal)
+
+            Dim decision As String = Nothing
+            Dim asker As New Threading.Thread(
+                Sub()
+                    Try
+                        decision = context.Broker.Ask(New PermissionEventArg With {
+                            .Operation = SandboxOperation.Write,
+                            .Target = IO.Path.Combine(context.Workspace, "smoke-permission.txt"),
+                            .Justification = "smoke test: the modal must render operation / target / scope / reason"
+                        })
+                    Catch ex As Exception
+                        decision = "error: " & ex.Message
+                    End Try
+                End Sub)
+
+            asker.IsBackground = True
+            Call asker.Start()
+
+            Await Task.Delay(600)
+
+            Dim modalJson As String = Await EvalAsync(webView, "
+                (() => {
+                    const backdrop = document.getElementById('permissionBackdrop');
+                    const text = (id) => ((document.getElementById(id) || {}).textContent || '').trim();
+                    return JSON.stringify({
+                        visible: !!backdrop && getComputedStyle(backdrop).display !== 'none',
+                        operation: text('permissionOperation'),
+                        target: text('permissionTarget'),
+                        scope: text('permissionScope'),
+                        justification: text('permissionJustification'),
+                        buttons: document.querySelectorAll('#permissionBackdrop .modal-footer .btn').length
+                    });
+                })()")
+
+            Dim modalInfo As JsonNode = JsonNode.Parse(If(modalJson, "null"))
+
+            failures += Check(report, "收到请求时弹出权限框",
+                              modalInfo IsNot Nothing AndAlso modalInfo("visible").GetValue(Of Boolean)(),
+                              modalJson)
+            failures += Check(report, "权限框显示操作类型",
+                              modalInfo IsNot Nothing AndAlso modalInfo("operation").ToString() = "Write",
+                              $"{modalInfo?("operation")}")
+            failures += Check(report, "权限框显示目标路径",
+                              modalInfo IsNot Nothing AndAlso modalInfo("target").ToString().Contains("smoke-permission.txt"),
+                              $"{modalInfo?("target")}")
+            failures += Check(report, "权限框显示作用范围",
+                              modalInfo IsNot Nothing AndAlso modalInfo("scope").ToString() = "工作区内",
+                              $"{modalInfo?("scope")}")
+            failures += Check(report, "权限框显示模型给的理由",
+                              modalInfo IsNot Nothing AndAlso Not String.IsNullOrEmpty(modalInfo("justification").ToString()),
+                              $"{modalInfo?("justification")}")
+            failures += Check(report, "权限框三个按钮",
+                              modalInfo IsNot Nothing AndAlso modalInfo("buttons").GetValue(Of Integer)() = 3,
+                              $"{modalInfo?("buttons")} buttons")
+
+            Await EvalAsync(webView, "(() => { document.getElementById('permissionAllow').click(); return 'clicked'; })()")
+
+            Call asker.Join(5000)
+
+            failures += Check(report, "点「允许一次」把 allow 送回宿主",
+                              String.Equals(If(decision, ""), "allow", StringComparison.OrdinalIgnoreCase),
+                              If(decision, "(null)"))
+
+            Await Task.Delay(300)
+
+            Dim afterClick As String = Await EvalAsync(webView, "
+                (() => {
+                    const backdrop = document.getElementById('permissionBackdrop');
+                    return JSON.stringify({
+                        visible: !!backdrop && getComputedStyle(backdrop).display !== 'none'
+                    });
+                })()")
+
+            Dim afterInfo As JsonNode = JsonNode.Parse(If(afterClick, "null"))
+
+            failures += Check(report, "决定之后弹窗自动关闭",
+                              afterInfo IsNot Nothing AndAlso Not afterInfo("visible").GetValue(Of Boolean)(),
+                              afterClick)
+
+            ' 3. 切到技能视图，确认详情面板能渲染
             Dim skillView As String = Await EvalAsync(webView, "
                 (() => {
                     window.Harness.switchView('skills');
@@ -239,6 +335,77 @@ Public Module UiSmokeTest
             failures += Check(report, "设置视图有保存按钮",
                               settingsInfo IsNot Nothing AndAlso settingsInfo("save").GetValue(Of Boolean)(),
                               "btn-primary")
+
+            ' 7. 默认档位（AskPermission）下的完整回合：弹窗出现 → 自动批准 → 脚本执行成功
+            Call context.SetSecurity(SecurityPolicy.AskPermission)
+            Await Task.Delay(500)
+
+            Await EvalAsync(webView, "(() => { window.Harness.switchView('chat'); return 'ok'; })()")
+            Await Task.Delay(300)
+
+            Dim baseline As String = Await EvalAsync(webView, "
+                (() => JSON.stringify({ messages: document.querySelectorAll('.msg').length }))()")
+
+            Dim baselineInfo As JsonNode = JsonNode.Parse(If(baseline, "null"))
+            Dim baselineMessages As Integer = If(baselineInfo Is Nothing, 0, baselineInfo("messages").GetValue(Of Integer)())
+
+            Await EvalAsync(webView, $"
+                (() => {{
+                    const input = document.getElementById('chatInput');
+                    input.value = {JsonString("You must call execute_skill_script for skill workspace-inventory and script scripts/inventory.ps1, then answer with the file count in one short sentence.")};
+                    input.dispatchEvent(new Event('input'));
+                    document.getElementById('chatSend').click();
+                    return 'sent';
+                }})()")
+
+            Dim approvals As Integer = 0
+            Dim waited As Integer = 0
+            Dim askState As String = Nothing
+
+            While waited < TurnTimeoutMs
+                Await Task.Delay(500)
+                waited += 500
+
+                askState = Await EvalAsync(webView, "
+                    (() => {
+                        const backdrop = document.getElementById('permissionBackdrop');
+                        return JSON.stringify({
+                            visible: !!backdrop && getComputedStyle(backdrop).display !== 'none',
+                            busy: window.Harness.state.session ? !!window.Harness.state.session.busy : false,
+                            messages: document.querySelectorAll('.msg').length,
+                            okCards: document.querySelectorAll('.tool-card.status-ok').length,
+                            deniedCards: document.querySelectorAll('.tool-card.status-denied').length
+                        });
+                    })()")
+
+                Dim probe As JsonNode = JsonNode.Parse(If(askState, "null"))
+
+                If probe Is Nothing Then
+                    Continue While
+                End If
+
+                If probe("visible").GetValue(Of Boolean)() Then
+                    Await EvalAsync(webView, "(() => { document.getElementById('permissionAllow').click(); return 'ok'; })()")
+                    approvals += 1
+                    Continue While
+                End If
+
+                If Not probe("busy").GetValue(Of Boolean)() AndAlso
+                   probe("messages").GetValue(Of Integer)() > baselineMessages AndAlso
+                   waited > 1500 Then
+
+                    Exit While
+                End If
+            End While
+
+            Dim askInfo As JsonNode = JsonNode.Parse(If(askState, "null"))
+
+            failures += Check(report, "AskPermission 模式下弹出授权框",
+                              approvals > 0,
+                              $"{approvals} approvals")
+            failures += Check(report, "批准后脚本执行成功",
+                              askInfo IsNot Nothing AndAlso askInfo("okCards").GetValue(Of Integer)() > 0,
+                              $"{askInfo?("okCards")} ok / {askInfo?("deniedCards")} denied")
         Catch ex As Exception
             Call report.AppendLine()
             Call report.AppendLine($"- [FAIL] 冒烟测试异常：{ex.GetType().Name}: {ex.Message}")
@@ -248,6 +415,16 @@ Public Module UiSmokeTest
             Call report.AppendLine("```")
 
             failures += 1
+        End Try
+
+        ' 还原沙盒档位
+        Try
+            If context.Security <> originalPolicy Then
+                Call context.SetSecurity(originalPolicy)
+            End If
+        Catch ex As Exception
+            Call report.AppendLine()
+            Call report.AppendLine($"- [WARN] 还原沙盒档位失败：{ex.Message}")
         End Try
 
         Call report.AppendLine()

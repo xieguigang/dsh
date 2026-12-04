@@ -310,7 +310,9 @@
     // ==================================================================
 
     function showPermission(permission) {
-        if (!permission) {
+        // 没有 id 的请求无法回传决定，显示出来只会变成点不动的空弹窗
+        if (!permission || !permission.id) {
+            console.warn('[harness] ignore an empty permission request', permission);
             return;
         }
 

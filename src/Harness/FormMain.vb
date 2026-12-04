@@ -84,6 +84,9 @@ Public Class FormMain
                 Return
             End If
 
+            ' 页面已能收发消息：从这里开始权限请求才会被送到弹窗，而不是直接判拒绝
+            _bridge?.MarkDocumentReady()
+
             Await WebView21.CoreWebView2.ExecuteScriptAsync("window.harnessFocusInput && window.harnessFocusInput();")
 
             ' --smoke：页面就绪后自动跑一遍界面冒烟测试，结束后自行退出
