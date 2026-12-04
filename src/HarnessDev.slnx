@@ -23,7 +23,7 @@
       <Platform Solution="*|x64" Project="x64" />
     </Project>
   </Folder>
-  <Project Path="Harness/Harness.vbproj">
+  <Project Path="Harness/HarnessDev.vbproj">
     <Platform Solution="*|x64" Project="x64" />
   </Project>
 </Solution>
