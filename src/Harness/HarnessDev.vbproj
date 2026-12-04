@@ -9,7 +9,7 @@
     <UseWPF>True</UseWPF>
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
     <RootNamespace>Harness_win32</RootNamespace>
-    <AssemblyName>harness</AssemblyName>
+    <AssemblyName>HarnessDev</AssemblyName>
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
     <OutputPath>../../dist/bin/</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
@@ -20,6 +20,10 @@
     <Import Include="System.Data" />
     <Import Include="System.Drawing" />
     <Import Include="System.Windows.Forms" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
   </ItemGroup>
 
   <ItemGroup>
