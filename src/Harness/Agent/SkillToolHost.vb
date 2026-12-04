@@ -9,18 +9,22 @@ Imports Ollama
 Imports Ollama.JSON.FunctionCall
 
 ''' <summary>
-''' 工作台向模型暴露的**全部**工具 —— 只有四个，且都属于 SKILL 系统：
+''' 工作台向模型暴露的**全部**工具 —— 只有五个，且都属于 SKILL 系统：
 ''' 
 ''' <list>
 '''   <item><c>list_skills</c> - 列出已安装且启用的技能</item>
 '''   <item><c>load_skill</c> - 加载某个技能的完整说明（Markdown 正文 + 资源清单）</item>
 '''   <item><c>read_skill_file</c> - 按需读取技能引用的单个文件</item>
 '''   <item><c>execute_skill_script</c> - 执行技能自带的脚本</item>
+'''   <item><c>create_skill</c> - 把用户描述的工作步骤写成一个新的技能包</item>
 ''' </list>
 ''' 
 ''' 工作台刻意**不**调用 <see cref="Sandbox.RegisterTo"/>：那会把 read / write /
-''' shell / grep 等 18 个内置工具一次性注册进来，违背「工作台不内置任何工具、能力全部由
-''' 技能插件提供」的设计目标。
+''' shell / grep 等 19 个内置工具一次性注册进来，违背「工作台不内置任何工具、能力全部由
+''' 技能插件提供」的设计目标。唯一例外是 <c>create_skill</c>：它的实现放在
+''' <see cref="Harness.Tools.CreateSkillTool"/> 里（连同一份属性化的 FunctionModel），
+''' 因为「把工作步骤固化成技能」本身就是工作台的核心能力；这里仍然手写 schema，
+''' 以便套上工作台自己的权限 / 事件 / 日志包装。
 ''' 
 ''' 每个工具的后端都经过两层包装：
 ''' 
@@ -36,6 +40,7 @@ Public Class SkillToolHost
     ReadOnly _workspace As String
     ReadOnly _push As Action(Of String, Object)
     ReadOnly _runner As New ScriptRunner()
+    ReadOnly _createSkill As Harness.Tools.CreateSkillTool
 
     Public Sub New(sandbox As Sandbox, catalog As SkillCatalog, push As Action(Of String, Object))
         If sandbox Is Nothing Then
@@ -49,6 +54,9 @@ Public Class SkillToolHost
         _catalog = catalog
         _workspace = sandbox.Workspace
         _push = push
+
+        ' 技能包一律写进全局技能目录，这样新建的技能对之后所有会话都可见
+        _createSkill = New Harness.Tools.CreateSkillTool(sandbox, catalog.Root)
     End Sub
 
     ''' <summary>脚本执行的超时时间（毫秒），透传给 <see cref="ScriptRunner"/>。</summary>
@@ -71,6 +79,7 @@ Public Class SkillToolHost
         Call AddTool(client, LoadSkillModel(), AddressOf LoadSkill)
         Call AddTool(client, ReadSkillFileModel(), AddressOf ReadSkillFile)
         Call AddTool(client, ExecuteScriptModel(), AddressOf ExecuteScript)
+        Call AddTool(client, CreateSkillModel(), AddressOf CreateSkillAndRefresh)
     End Sub
 
     ' ========================================================================
@@ -139,6 +148,61 @@ Public Class SkillToolHost
             skillName, scriptName, args, workingDir)
 
         model.parameters.required = New String() {"skill_name", "script_name"}
+
+        Return model
+    End Function
+
+    Private Shared Function CreateSkillModel() As FunctionModel
+        Dim skillName As New ParameterProperties("skill_name",
+            "The front matter name and the folder name: lower case ascii letters, digits, '-' and '.' only, e.g. 'weekly-csv-report'. It must not end with '-shared'.",
+            TypeCode.String)
+        Dim description As New ParameterProperties("description",
+            "One factual line telling the router when this skill applies; it is the only signal the router sees, so name the user goals and the trigger words.",
+            TypeCode.String)
+        Dim executionFlow As New ParameterProperties("execution_flow",
+            "Markdown body of the '## Execution Flow' section: numbered steps, each stating what it does, what it reads and what it produces.",
+            TypeCode.String)
+        Dim inputSpec As New ParameterProperties("input_spec",
+            "Optional markdown body of the '## Input Specification' section.",
+            TypeCode.String)
+        Dim outputSpec As New ParameterProperties("output_spec",
+            "Optional markdown body of the '## Output Specification' section.",
+            TypeCode.String)
+        Dim constraints As New ParameterProperties("constraints",
+            "Optional markdown body of the '## Constraints' section.",
+            TypeCode.String)
+        Dim tags As New ParameterProperties("tags",
+            "Optional comma separated tags, e.g. 'csv, reporting'.",
+            TypeCode.String)
+        Dim version As New ParameterProperties("version",
+            "Optional version string written into the front matter. Defaults to 1.0.0.",
+            TypeCode.String)
+        Dim author As New ParameterProperties("author",
+            "Optional author written into the front matter.",
+            TypeCode.String)
+        Dim files As New ParameterProperties("files",
+            "Optional JSON array encoded as a string, each entry shaped {""path"":""references/usage.md"",""content"":""...""}. Text extensions only, at most 200 KB per file; paths may not escape the skill folder or overwrite SKILL.md.",
+            TypeCode.String)
+        Dim mode As New ParameterProperties("mode",
+            "'create' (the default) refuses to touch an existing skill of the same name; 'replace' overwrites it after keeping a backup.",
+            TypeCode.String)
+        Dim sandboxPermissions As New ParameterProperties("sandbox_permissions",
+            "The narrowest wider sandbox mode for a one-shot retry of the exact operation the sandbox just denied; the retry asks the user for approval. One of ""workspace-write"" (target inside the workspace) or ""danger-full-access"" (target outside it). Leave empty unless the sandbox denied the operation.",
+            TypeCode.String)
+        Dim justification As New ParameterProperties("justification",
+            "Required with sandbox_permissions: one sentence for the user explaining why this exact write needs the wider access. Use the language of the user's current request.",
+            TypeCode.String)
+
+        Dim model As New FunctionModel(
+            "create_skill",
+            "Create a skill package (SKILL.md plus optional files) inside the global skill folder and verify that the skill system recognises it. " &
+            "Use it when the user asks to turn a workflow into a reusable skill: the package becomes available to every later session. " &
+            "Returns json { success, skill, folder, recognized, files, sections, warnings }. " &
+            "The call is rolled back when the written package does not parse.",
+            skillName, description, executionFlow, inputSpec, outputSpec, constraints,
+            tags, version, author, files, mode, sandboxPermissions, justification)
+
+        model.parameters.required = New String() {"skill_name", "description", "execution_flow"}
 
         Return model
     End Function
@@ -454,6 +518,68 @@ Public Class SkillToolHost
         End If
 
         Return payload.ToJsonString(BridgeProtocol.JsonOptions)
+    End Function
+
+    ' ========================================================================
+    ' tool 5: create_skill
+    ' ========================================================================
+
+    Private Function CreateSkillAndRefresh([call] As FunctionCall) As String
+        Dim result As String = CreateSkill([call])
+
+        ' 新技能已落盘：立刻重扫，让这一轮里的 list_skills / load_skill 就能看到它，
+        ' 同时把最新清单推给技能面板
+        If Not IsFailure(result) Then
+            Try
+                Call _catalog.Refresh()
+                Call _push(BridgeProtocol.EventStatus, BridgeProtocol.J(
+                    "reason", "skill.created",
+                    "skills", _catalog.List()))
+            Catch ex As Exception
+                Call Console.Error.WriteLine($"[skill] 新建技能后重扫失败: {ex.Message}")
+            End Try
+        End If
+
+        Return result
+    End Function
+
+    Private Function CreateSkill([call] As FunctionCall) As String
+        If [call] Is Nothing OrElse [call].arguments Is Nothing Then
+            Return "error: create_skill was called without arguments"
+        End If
+
+        Return _createSkill.create_skill(
+            Arg([call], "skill_name"),
+            Arg([call], "description"),
+            Arg([call], "execution_flow"),
+            input_spec:=Arg([call], "input_spec"),
+            output_spec:=Arg([call], "output_spec"),
+            constraints:=Arg([call], "constraints"),
+            tags:=Arg([call], "tags"),
+            version:=Arg([call], "version"),
+            author:=Arg([call], "author"),
+            files:=Arg([call], "files"),
+            mode:=Arg([call], "mode"),
+            sandbox_permissions:=Arg([call], "sandbox_permissions"),
+            justification:=Arg([call], "justification"))
+    End Function
+
+    ''' <summary>
+    ''' 读取一个可选参数：缺省时返回 Nothing，而不是走 <c>FunctionCall.Item</c>
+    ''' （那个入口会为每个缺失的下标写一条 missing_index 诊断日志）。
+    ''' </summary>
+    Private Shared Function Arg([call] As FunctionCall, name As String) As String
+        If [call] Is Nothing OrElse [call].arguments Is Nothing Then
+            Return Nothing
+        End If
+
+        Dim value As String = Nothing
+
+        If [call].arguments.TryGetValue(name, value) Then
+            Return value
+        End If
+
+        Return Nothing
     End Function
 
     ' ========================================================================

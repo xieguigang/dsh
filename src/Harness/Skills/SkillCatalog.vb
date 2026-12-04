@@ -27,6 +27,12 @@ Public Class SkillCatalog
     ''' <summary>技能根目录下的禁用名单文件。</summary>
     Private Const DisabledFile As String = ".disabled.json"
 
+    ''' <summary>
+    ''' 技能根目录下的播种名单：记录哪些随程序发布的技能已经复制进来过，
+    ''' 这样用户删掉它们之后下次启动不会再自动复活。
+    ''' </summary>
+    Private Const SeededFile As String = ".seeded.json"
+
     ''' <summary>删除技能时的回收目录。</summary>
     Private Const TrashFolder As String = ".trash"
 
@@ -62,6 +68,94 @@ Public Class SkillCatalog
         Return IO.Path.Combine(App.ProductProgramData, "skills")
     End Function
 
+    ''' <summary>
+    ''' 随程序发布的技能目录：构建输出里与 <c>apps</c> 并排的 <c>skills</c>
+    ''' （也就是仓库的 <c>dist\skills</c>）。开发态则允许从更上层的 dist 找到。
+    ''' </summary>
+    ''' <returns>第一个含有 <c>*\SKILL.md</c> 的候选目录；都不存在时返回第一候选。</returns>
+    Public Shared Function BundledRoot() As String
+        Dim startup As String = App.StartupDirectory
+        Dim candidates As New List(Of String)()
+
+        Try
+            Dim apps As String = AppResourceServer.ResolveAppsRoot()
+            Call candidates.Add(IO.Path.GetFullPath(IO.Path.Combine(apps, "..", "skills")))
+        Catch
+        End Try
+
+        Call candidates.Add(IO.Path.GetFullPath(IO.Path.Combine(startup, "skills")))
+        Call candidates.Add(IO.Path.GetFullPath(IO.Path.Combine(startup, "..", "skills")))
+        Call candidates.Add(IO.Path.GetFullPath(IO.Path.Combine(startup, "..", "..", "dist", "skills")))
+
+        For Each candidate As String In candidates
+            Try
+                If Directory.Exists(candidate) AndAlso HasSkillPackages(candidate) Then
+                    Return candidate
+                End If
+            Catch
+            End Try
+        Next
+
+        Return candidates(0)
+    End Function
+
+    Private Shared Function HasSkillPackages(root As String) As Boolean
+        For Each folder As String In Directory.GetDirectories(root)
+            If IO.File.Exists(IO.Path.Combine(folder, "SKILL.md")) Then
+                Return True
+            End If
+        Next
+
+        Return False
+    End Function
+
+    ''' <summary>
+    ''' 把随程序发布的技能复制进全局技能目录：只处理还没安装、也还没播种过
+    ''' 的包，因此用户手动删除过的默认技能不会在下次启动时复活。
+    ''' </summary>
+    ''' <param name="bundledRoot">要播种的目录；留空则用 <see cref="BundledRoot"/>。</param>
+    ''' <returns>本次实际安装的技能名。</returns>
+    Public Function SeedBundled(Optional bundledRoot As String = Nothing) As List(Of String)
+        Dim copied As New List(Of String)()
+        Dim source As String = If(String.IsNullOrWhiteSpace(bundledRoot), SkillCatalog.BundledRoot(), IO.Path.GetFullPath(bundledRoot))
+
+        If Not Directory.Exists(source) Then
+            Return copied
+        End If
+
+        Dim seeded As HashSet(Of String) = LoadSeeded()
+
+        For Each folder As String In Directory.GetDirectories(source).OrderBy(Function(path) path)
+            Dim folderName As String = IO.Path.GetFileName(folder)
+
+            If String.IsNullOrWhiteSpace(folderName) OrElse folderName.StartsWith(".") Then
+                Continue For
+            End If
+
+            If Not IO.File.Exists(IO.Path.Combine(folder, "SKILL.md")) Then
+                Continue For
+            End If
+
+            ' 已播种过（用户可能已经删掉）或同名目录已存在：都不覆盖
+            If seeded.Contains(folderName) OrElse Directory.Exists(IO.Path.Combine(_root, folderName)) Then
+                Continue For
+            End If
+
+            Try
+                Dim installed As String = Import(folder)
+
+                Call seeded.Add(folderName)
+                Call copied.Add(installed)
+            Catch ex As Exception
+                Call Console.Error.WriteLine($"[skill] bundled skill '{folderName}' could not be seeded: {ex.Message}")
+            End Try
+        Next
+
+        Call SaveSeeded(seeded)
+
+        Return copied
+    End Function
+
     ''' <summary>确保目录存在并完成首次扫描。</summary>
     Public Sub Initialize()
         If Not Directory.Exists(_root) Then
@@ -69,6 +163,14 @@ Public Class SkillCatalog
         End If
 
         Call LoadDisabled()
+
+        ' 随程序发布的默认技能（dist\skills）先播种到全局技能目录，再统一扫描
+        Try
+            Call SeedBundled()
+        Catch ex As Exception
+            Call Console.Error.WriteLine($"[skill] seeding the bundled skills failed: {ex.Message}")
+        End Try
+
         Call Refresh()
     End Sub
 
@@ -345,6 +447,41 @@ Public Class SkillCatalog
             Call File.WriteAllText(path, BridgeProtocol.Serialize(_disabled.OrderBy(Function(s) s).ToArray()), New UTF8Encoding(False))
         Catch ex As Exception
             Call Console.Error.WriteLine($"[skill] cannot write the disabled list: {ex.Message}")
+        End Try
+    End Sub
+
+    Private Function LoadSeeded() As HashSet(Of String)
+        Dim seeded As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+        Dim path As String = IO.Path.Combine(_root, SeededFile)
+
+        If Not File.Exists(path) Then
+            Return seeded
+        End If
+
+        Try
+            Dim names As String() = JsonSerializer.Deserialize(Of String())(File.ReadAllText(path, Encoding.UTF8), BridgeProtocol.JsonOptions)
+
+            If names IsNot Nothing Then
+                For Each name In names
+                    If Not String.IsNullOrWhiteSpace(name) Then
+                        Call seeded.Add(name.Trim())
+                    End If
+                Next
+            End If
+        Catch ex As Exception
+            Call Console.Error.WriteLine($"[skill] cannot read '{path}': {ex.Message}")
+        End Try
+
+        Return seeded
+    End Function
+
+    Private Sub SaveSeeded(seeded As HashSet(Of String))
+        Try
+            Dim path As String = IO.Path.Combine(_root, SeededFile)
+
+            Call File.WriteAllText(path, BridgeProtocol.Serialize(seeded.OrderBy(Function(s) s).ToArray()), New UTF8Encoding(False))
+        Catch ex As Exception
+            Call Console.Error.WriteLine($"[skill] cannot write the seeded list: {ex.Message}")
         End Try
     End Sub
 

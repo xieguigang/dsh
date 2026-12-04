@@ -39,6 +39,8 @@ Public Module SystemPromptBuilder
         Call sb.AppendLine("  * load_skill(skill_name) - read the full instructions of one skill, plus the files and scripts it ships")
         Call sb.AppendLine("  * read_skill_file(skill_name, relative_path) - read one file a skill references")
         Call sb.AppendLine("  * execute_skill_script(skill_name, script_name, args, working_dir) - run one of the skill's scripts")
+        Call sb.AppendLine("  * create_skill(skill_name, description, execution_flow, ...) - write a new skill package (SKILL.md plus")
+        Call sb.AppendLine("    optional files) into the global skill folder, used when the user asks to turn a workflow into a skill")
         Call sb.AppendLine("- Never invent a tool name. If a capability is missing, say so and point the user at the skill panel.")
         Call sb.AppendLine("- Skills are progressive: call list_skills, then load_skill for the relevant one, then read the")
         Call sb.AppendLine("  individual files it references only when you actually need them. Do not dump whole skills into the answer.")
@@ -76,6 +78,10 @@ Public Module SystemPromptBuilder
                 Call sb.AppendLine(meta.ToSummaryLine(400))
             Next
         End If
+
+        Call sb.AppendLine()
+        Call sb.AppendLine("The skill folder is global: a skill written with create_skill is available to every later session,")
+        Call sb.AppendLine("and list_skills already shows it in this turn once create_skill returns.")
 
         Return sb.ToString()
     End Function

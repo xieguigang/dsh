@@ -20,10 +20,12 @@ Imports Ollama
 ''' 3. 会话存储（<c>.harness\sessions</c> 的创建 / 读回 / 删除到回收站）；
 ''' 4. 工具日志读取（分页、筛选、单条详情、payload 切片）；
 ''' 5. 沙盒授权（Readonly / AskPermission / FullControls 三档行为）；
-''' 6. llm.ini 解析与真实 LLM 往返（使用 AthenaDesktop 那份配置）；
-''' 7. 端到端 Agent 回合：模型经技能工具真正执行一次脚本，日志落盘。
+''' 6. llm.ini 解析与真实 LLM 往返（默认用 AthenaDesktop 那份配置，可用 --llm 指定）；
+''' 7. 端到端 Agent 回合：模型经技能工具真正执行一次脚本，日志落盘；
+''' 8. 端到端技能创建：模型按 build-skills 的流程调用 create_skill 写一个新技能，并验证被识别。
 ''' 
-''' 用法：<c>HarnessDev.exe --selftest</c>（可配合 <c>--quick</c> 跳过真实 LLM 用例）。
+''' 用法：<c>HarnessDev.exe --selftest</c>（可配合 <c>--quick</c> 跳过真实 LLM 用例，
+''' <c>--llm &lt;path&gt;</c> 指定一份 llm.ini）。
 ''' </summary>
 Public Module WorkbenchSelfTest
 
@@ -47,6 +49,7 @@ Public Module WorkbenchSelfTest
         Dim jsonPath As String = IO.Path.Combine(logFolder, $"selftest-{stamp}.json")
         Dim textPath As String = IO.Path.Combine(logFolder, $"selftest-{stamp}.md")
         Dim quick As Boolean = Environment.GetCommandLineArgs().Any(Function(a) String.Equals(a, "--quick", StringComparison.OrdinalIgnoreCase))
+        Dim llmFile As String = ExplicitConfigPath()
 
         Call DebugAudit.Reset()
 
@@ -60,6 +63,7 @@ Public Module WorkbenchSelfTest
         Call _report.AppendLine($"- 程序：{Microsoft.VisualBasic.App.ExecutablePath}")
         Call _report.AppendLine($"- 数据目录：{Microsoft.VisualBasic.App.ProductProgramData}")
         Call _report.AppendLine($"- 快速模式：{If(quick, "是（跳过真实 LLM 用例）", "否")}")
+        Call _report.AppendLine($"- 配置文件：{If(llmFile, "自动（AthenaDesktop 优先，其次 HarnessDev）")}")
         Call _report.AppendLine()
 
         Call DebugAudit.Mark("selftest.start", stamp)
@@ -87,7 +91,7 @@ Public Module WorkbenchSelfTest
             Call Info("已跳过（--quick）")
         Else
             Try
-                Call TestLlmRoundTrip(config, configFile, workspace)
+                Call TestLlmRoundTrip(config, configFile, workspace, llmFile)
             Catch ex As Exception
                 Call Check("llm section", False, ex.GetType().Name & ": " & ex.Message)
                 config = Nothing
@@ -103,6 +107,18 @@ Public Module WorkbenchSelfTest
                 Call TestAgentTurn(config, configFile, catalog, workspace)
             Catch ex As Exception
                 Call Check("agent section", False, ex.GetType().Name & ": " & ex.Message)
+            End Try
+        End If
+
+        Call Section("8. 技能创建（LLM 端到端）")
+
+        If quick OrElse config Is Nothing OrElse catalog Is Nothing Then
+            Call Info("已跳过（--quick、缺少配置或技能系统不可用）")
+        Else
+            Try
+                Call TestCreateSkill(config, configFile, catalog, workspace)
+            Catch ex As Exception
+                Call Check("create skill section", False, ex.GetType().Name & ": " & ex.Message)
             End Try
         End If
 
@@ -236,6 +252,24 @@ Public Module WorkbenchSelfTest
 
         Call Check("skill script runs", result.Success, $"exit={result.ExitCode} stderr={Shorten(result.Stderr)}")
         Call Check("skill script reports files", result.Stdout.Contains("totalFiles"), Shorten(result.Stdout))
+
+        ' 随程序发布的默认技能：dist\skills 在 Initialize 时被播种进全局技能目录，
+        ' 这里验证它确实被 SkillSystem 识别，而不是只躺在 dist 里
+        Dim bundled As SkillMetadata = catalog.Manager.GetMetadata("build-skills")
+
+        Call Check("bundled skill seeded (build-skills)", bundled IsNot Nothing, SkillCatalog.BundledRoot())
+        Call Check("bundled skill enabled", bundled IsNot Nothing AndAlso catalog.IsEnabled(bundled.Name), "build-skills")
+
+        If bundled IsNot Nothing Then
+            Call Check("bundled skill has a router description",
+                       Not String.IsNullOrWhiteSpace(bundled.Description), Shorten(bundled.Description))
+
+            Dim bundledDefinition As SkillDefinition = catalog.Manager.LoadFullSkill(bundled.Name)
+
+            Call Check("bundled skill keeps its execution flow",
+                       bundledDefinition IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(bundledDefinition.ExecutionFlow),
+                       If(bundledDefinition?.ExecutionFlow?.Length, 0) & " chars")
+        End If
 
         Return catalog
     End Function
@@ -438,14 +472,19 @@ Public Module WorkbenchSelfTest
     ' 6. LLM 往返
     ' ========================================================================
 
-    Private Sub TestLlmRoundTrip(ByRef config As LLMConfig, ByRef configFile As String, workspace As String)
+    Private Sub TestLlmRoundTrip(ByRef config As LLMConfig, ByRef configFile As String, workspace As String, explicitFile As String)
         Dim store As New LlmConfigStore()
 
-        configFile = store.ActiveFile
+        ' --llm 给了路径就严格用它（默认的 ActiveFile 会优先 AthenaDesktop 那份）
+        configFile = If(String.IsNullOrWhiteSpace(explicitFile), store.ActiveFile, IO.Path.GetFullPath(explicitFile))
 
         Call Check("llm.ini exists", File.Exists(configFile), configFile)
 
-        config = store.Load()
+        If File.Exists(configFile) Then
+            config = LLMConfig.Load(configFile)
+        Else
+            config = store.Load()
+        End If
 
         Call Check("llm.ini has model", Not String.IsNullOrWhiteSpace(config.model), config.model)
         Call Check("llm.ini has provider", Not String.IsNullOrWhiteSpace(config.provider), config.provider)
@@ -593,6 +632,126 @@ Public Module WorkbenchSelfTest
             End Try
         End Try
     End Sub
+
+    ' ========================================================================
+    ' 8. 技能创建（LLM 端到端）
+    ' ========================================================================
+
+    ''' <summary>
+    ''' 让模型按 build-skills 的流程真的写一个新技能，然后验证它进了全局技能目录
+    ''' 并且能被 <see cref="SkillManager"/> 完整解析；最后按真实删除链路清理。
+    ''' </summary>
+    Private Sub TestCreateSkill(config As LLMConfig, configFile As String, catalog As SkillCatalog, workspace As String)
+        Dim skillName As String = "selftest-skill-" & DateTime.Now.ToString("HHmmss")
+        Dim store As New SessionStore(workspace)
+        Dim meta As SessionMeta = store.Create("自检技能创建", SecurityPolicy.FullControls)
+        Dim broker As New PermissionBroker(AddressOf IgnorePush, Function() False)
+
+        Dim session As New AgentSession(
+            store,
+            meta,
+            SecurityPolicy.FullControls,
+            config,
+            configFile,
+            catalog,
+            AddressOf IgnorePush,
+            broker)
+
+        Try
+            Call Check("create_skill runtime built", session.EnsureBuilt(), session.BuildError)
+
+            If session.BuildError IsNot Nothing Then
+                Return
+            End If
+
+            Dim prompt As String =
+                "Create a new workbench skill by following the build-skills skill. " &
+                "Call load_skill('build-skills') first and follow its execution flow. " &
+                "Then call create_skill exactly once with skill_name='" & skillName & "', " &
+                "a one line description saying that it lists the markdown files of the workspace and counts them, " &
+                "and an execution flow of three numbered steps: list the markdown files, count them, report the count. " &
+                "Do not ship any extra file. Finally answer with the skill name that create_skill reported."
+
+            Dim watch As Stopwatch = Stopwatch.StartNew()
+            Dim task As Task = session.SendAsync(prompt)
+            Dim finished As Boolean = task.Wait(TimeSpan.FromSeconds(240))
+            watch.Stop()
+
+            Call Check("create_skill turn finished within 240s", finished, watch.Elapsed.TotalSeconds.ToString("F1") & " s")
+
+            Dim transcript As JsonObject = session.Transcript(80)
+            Dim messages As JsonArray = transcript("messages").AsArray()
+            Dim called As Boolean = False
+
+            For Each node As JsonNode In messages
+                Dim item As JsonObject = TryCast(node, JsonObject)
+
+                If item Is Nothing OrElse Not item.ContainsKey("toolCalls") Then
+                    Continue For
+                End If
+
+                For Each callNode As JsonNode In item("toolCalls").AsArray()
+                    If String.Equals(callNode("name").ToString(), "create_skill", StringComparison.OrdinalIgnoreCase) Then
+                        called = True
+                    End If
+                Next
+            Next
+
+            Call Check("create_skill tool called", called, skillName)
+
+            ' 重扫一遍：SkillToolHost 也会在成功后刷新，这里再确认一次结果已落盘
+            Call catalog.Refresh()
+
+            Dim created As SkillMetadata = catalog.Manager.GetMetadata(skillName)
+
+            Call Check("created skill scanned", created IsNot Nothing, catalog.Root)
+            Call Check("created skill folder exists",
+                       Directory.Exists(IO.Path.Combine(catalog.Root, skillName)),
+                       IO.Path.Combine(catalog.Root, skillName))
+
+            If created IsNot Nothing Then
+                Call Check("created skill has a description", Not String.IsNullOrWhiteSpace(created.Description), Shorten(created.Description))
+
+                Dim definition As SkillDefinition = catalog.Manager.LoadFullSkill(skillName)
+
+                Call Check("created skill parsed",
+                           definition IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(definition.ExecutionFlow),
+                           If(definition?.ExecutionFlow?.Length, 0) & " chars")
+            End If
+
+            ' 清理：走真实删除链路（移入 .trash），避免污染用户的技能目录
+            Call Check("created skill removed", catalog.Delete(skillName), skillName)
+        Catch ex As Exception
+            Call Check("create_skill turn", False, ex.GetType().Name & ": " & ex.Message)
+        Finally
+            Try
+                Call session.Close()
+            Catch
+            End Try
+        End Try
+    End Sub
+
+    ''' <summary>
+    ''' 解析 <c>--llm &lt;path&gt;</c> / <c>--llm=&lt;path&gt;</c>；没有时返回 Nothing 表示用自动定位。
+    ''' </summary>
+    Private Function ExplicitConfigPath() As String
+        Dim args As String() = Environment.GetCommandLineArgs()
+        Dim prefix As String = "--llm="
+
+        For i As Integer = 0 To args.Length - 1
+            Dim arg As String = args(i)
+
+            If arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) Then
+                Return arg.Substring(prefix.Length).Trim(""""c)
+            End If
+
+            If String.Equals(arg, "--llm", StringComparison.OrdinalIgnoreCase) AndAlso i + 1 < args.Length Then
+                Return args(i + 1).Trim(""""c)
+            End If
+        Next
+
+        Return Nothing
+    End Function
 
     ' ========================================================================
     ' 辅助
