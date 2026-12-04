@@ -1,0 +1,30 @@
+[{
+  "seq": 1,
+  "turnSeq": 1,
+  "roundSeq": 1,
+  "timestampUtc": "2026-12-04T14:14:22.4644553+00:00",
+  "model": "deepseek-v4-flash",
+  "promptTokens": 2728,
+  "completionTokens": 86,
+  "cacheHitTokens": 2560,
+  "cacheMissTokens": 168,
+  "hitRate": 0.9384164222873901,
+  "cumulativePromptTokens": 2728,
+  "cumulativeCompletionTokens": 86
+}
+,
+{
+  "seq": 2,
+  "turnSeq": 1,
+  "roundSeq": 2,
+  "timestampUtc": "2026-12-04T14:14:23.4748032+00:00",
+  "model": "deepseek-v4-flash",
+  "promptTokens": 3105,
+  "completionTokens": 37,
+  "cacheHitTokens": 2688,
+  "cacheMissTokens": 417,
+  "hitRate": 0.8657004830917875,
+  "cumulativePromptTokens": 5833,
+  "cumulativeCompletionTokens": 123
+}
+]

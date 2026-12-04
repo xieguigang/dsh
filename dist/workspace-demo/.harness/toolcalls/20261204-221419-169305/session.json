@@ -1,0 +1,33 @@
+{
+  "sessionId": "20261204-221419-169305",
+  "workspace": "G:\\dsh\\dist\\workspace-demo",
+  "securityPolicy": "FullControls",
+  "logFolder": "G:\\dsh\\dist\\workspace-demo\\.harness\\toolcalls\\20261204-221419-169305",
+  "startedUtc": "2026-12-04T14:14:19.4265370+00:00",
+  "closedUtc": "2026-12-04T14:14:22.7191178+00:00",
+  "durationMs": 3292.593,
+  "machine": "XIEGUIGANG-PC",
+  "user": "Administrator",
+  "osVersion": "Microsoft Windows NT 10.0.20348.0",
+  "processId": 18524,
+  "clrVersion": "10.0.15",
+  "totalCalls": 1,
+  "totalToolDurationMs": 244.03,
+  "callsByStatus": {
+    "ok": 1
+  },
+  "callsByTool": {
+    "execute_skill_script": 1
+  },
+  "errors": [],
+  "registeredTools": 4,
+  "permissionEvents": 0,
+  "llmLogFolder": "G:\\dsh\\dist\\workspace-demo\\.harness\\llm-sessions\\20261204-221419-169305",
+  "persistent": true,
+  "files": {
+    "toolCalls": "G:\\dsh\\dist\\workspace-demo\\.harness\\toolcalls\\20261204-221419-169305\\tool-calls.json",
+    "tools": "G:\\dsh\\dist\\workspace-demo\\.harness\\toolcalls\\20261204-221419-169305\\tools.json",
+    "permissions": "G:\\dsh\\dist\\workspace-demo\\.harness\\toolcalls\\20261204-221419-169305\\permissions.json",
+    "payloads": "G:\\dsh\\dist\\workspace-demo\\.harness\\toolcalls\\20261204-221419-169305\\payloads"
+  }
+}

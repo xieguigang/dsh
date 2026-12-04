@@ -1,0 +1,2 @@
+# 这个技能没有必须预加载的大文件，只在需要时读取 references/usage.md
+always_load: []

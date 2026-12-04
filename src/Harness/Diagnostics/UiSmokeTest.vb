@@ -1,0 +1,324 @@
+Imports System.IO
+Imports System.Text
+Imports System.Text.Json.Nodes
+Imports System.Threading.Tasks
+Imports Microsoft.Web.WebView2.WinForms
+Imports Microsoft.VisualBasic.ApplicationServices.Debugging
+Imports Harness
+
+''' <summary>
+''' <c>--smoke</c> 界面冒烟测试：真实加载 WebView2 页面，用 <c>ExecuteScriptAsync</c>
+''' 驱动前端，验证「页面 ↔ 命令通道 ↔ Agent 运行时」整条链路。
+''' 
+''' 与 <see cref="WorkbenchSelfTest"/> 的分工：那个测 VB 侧逻辑（无窗口），
+''' 这个测页面：骨架是否渲染、输入框与发送按钮是否可用、发一条消息后
+''' 是否出现流式输出与工具卡片、会话是否落盘。结果写成 markdown 报告，
+''' 便于在无人值守的情况下留档。
+''' </summary>
+Public Module UiSmokeTest
+
+    ''' <summary>等待页面首屏渲染完成的时间。</summary>
+    Private Const BootDelayMs As Integer = 1500
+
+    ''' <summary>等待一次 Agent 回合完成的最长时间。</summary>
+    Private Const TurnTimeoutMs As Integer = 180000
+
+    Private ReadOnly Prompt As String =
+        "Use the workspace-inventory skill to count the files in this workspace, then answer in one short sentence."
+
+    Public Async Function Run(webView As WebView2, context As WorkbenchContext) As Task
+        Dim report As New StringBuilder()
+        Dim stamp As String = DateTime.Now.ToString("yyyyMMdd-HHmmss")
+
+        Call report.AppendLine("# Harness 工作台界面冒烟测试")
+        Call report.AppendLine()
+        Call report.AppendLine($"- 时间：{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}")
+        Call report.AppendLine($"- 工作区：{context.Workspace}")
+
+        Dim failures As Integer = 0
+
+        Try
+            ' 冒烟测试无人值守，直接提到完全控制，避免权限弹窗把回合卡住
+            Call context.SetSecurity(SecurityPolicy.FullControls)
+
+            Call report.AppendLine($"- 沙盒：FullControls（冒烟测试强制）")
+            Call report.AppendLine()
+
+            Await Task.Delay(BootDelayMs)
+
+            ' 1. 骨架
+            Dim skeleton As String = Await EvalAsync(webView, "
+                (() => {
+                    const activity = document.querySelectorAll('.activity').length;
+                    return JSON.stringify({
+                        harness: !!window.Harness,
+                        view: window.Harness ? window.Harness.state.view : null,
+                        activity: activity,
+                        sidebar: !!document.getElementById('sidebarBody'),
+                        editor: !!document.getElementById('editorBody'),
+                        input: !!document.getElementById('chatInput'),
+                        send: !!document.getElementById('chatSend'),
+                        statusbar: !!document.querySelector('.statusbar'),
+                        skills: window.Harness ? window.Harness.state.skills.length : -1,
+                        sessions: window.Harness ? window.Harness.state.sessions.length : -1,
+                        welcome: (document.getElementById('chatStream') || {}).innerText
+                    });
+                })()")
+
+            Dim info As JsonNode = JsonNode.Parse(If(skeleton, "null"))
+
+            failures += Check(report, "前端骨架已加载", info IsNot Nothing AndAlso info("harness").GetValue(Of Boolean)(), skeleton)
+            failures += Check(report, "五个活动栏视图", info IsNot Nothing AndAlso info("activity").GetValue(Of Integer)() = 5, $"{info?("activity")}")
+            failures += Check(report, "侧边栏与主编辑区存在",
+                              info IsNot Nothing AndAlso info("sidebar").GetValue(Of Boolean)() AndAlso info("editor").GetValue(Of Boolean)(),
+                              "sidebar/editor")
+            failures += Check(report, "输入区可用",
+                              info IsNot Nothing AndAlso info("input").GetValue(Of Boolean)() AndAlso info("send").GetValue(Of Boolean)(),
+                              "chatInput/chatSend")
+            failures += Check(report, "技能清单已注入",
+                              info IsNot Nothing AndAlso info("skills").GetValue(Of Integer)() > 0,
+                              $"{info?("skills")} skills")
+            failures += Check(report, "状态栏已渲染", info IsNot Nothing AndAlso info("statusbar").GetValue(Of Boolean)(), "statusbar")
+
+            If info IsNot Nothing Then
+                Call report.AppendLine()
+                Call report.AppendLine("首屏文本片段：")
+                Call report.AppendLine()
+                Call report.AppendLine("```")
+                Call report.AppendLine(Trim(Shorten(If(info("welcome")?.ToString(), ""), 400)))
+                Call report.AppendLine("```")
+                Call report.AppendLine()
+            End If
+
+            ' 2. 切到技能视图，确认详情面板能渲染
+            Dim skillView As String = Await EvalAsync(webView, "
+                (() => {
+                    window.Harness.switchView('skills');
+                    return JSON.stringify({
+                        view: window.Harness.state.view,
+                        items: document.querySelectorAll('#sidebarBody .list-item').length
+                    });
+                })()")
+
+            Dim skillInfo As JsonNode = JsonNode.Parse(If(skillView, "null"))
+
+            failures += Check(report, "切换到技能视图",
+                              skillInfo IsNot Nothing AndAlso skillInfo("view").ToString() = "skills",
+                              skillView)
+
+            failures += Check(report, "技能列表已渲染",
+                              skillInfo IsNot Nothing AndAlso skillInfo("items").GetValue(Of Integer)() > 0,
+                              $"{skillInfo?("items")} items")
+
+            ' 3. 回到会话视图，发一条真实消息
+            Await EvalAsync(webView, "(() => { window.Harness.switchView('chat'); return 'ok'; })()")
+
+            Await Task.Delay(300)
+
+            Dim sent As String = Await EvalAsync(webView, $"
+                (() => {{
+                    const input = document.getElementById('chatInput');
+                    input.value = {JsonString(Prompt)};
+                    input.dispatchEvent(new Event('input'));
+                    document.getElementById('chatSend').click();
+                    return 'sent';
+                }})()")
+
+            failures += Check(report, "消息已发送", String.Equals(Trim(sent), "sent", StringComparison.OrdinalIgnoreCase), sent)
+
+            ' 4. 轮询直到生成结束
+            Dim elapsed As Integer = 0
+            Dim stateJson As String = Nothing
+
+            While elapsed < TurnTimeoutMs
+                Await Task.Delay(1000)
+                elapsed += 1000
+
+                stateJson = Await EvalAsync(webView, "
+                    (() => {
+                        const stream = document.getElementById('chatStream');
+                        return JSON.stringify({
+                            busy: window.Harness.state.session ? !!window.Harness.state.session.busy : false,
+                            messages: document.querySelectorAll('.msg').length,
+                            tools: document.querySelectorAll('.tool-card').length,
+                            text: stream ? stream.innerText : ''
+                        });
+                    })()")
+
+                Dim probe As JsonNode = JsonNode.Parse(If(stateJson, "null"))
+
+                If probe IsNot Nothing AndAlso Not probe("busy").GetValue(Of Boolean)() AndAlso
+                   probe("messages").GetValue(Of Integer)() > 0 Then
+
+                    Exit While
+                End If
+            End While
+
+            Dim finalState As JsonNode = JsonNode.Parse(If(stateJson, "null"))
+
+            If finalState Is Nothing Then
+                failures += Check(report, "会话视图状态可读", False, "null")
+            Else
+                failures += Check(report, "助手消息已出现", finalState("messages").GetValue(Of Integer)() > 1, $"{finalState("messages")} messages")
+                failures += Check(report, "工具卡片已渲染", finalState("tools").GetValue(Of Integer)() > 0, $"{finalState("tools")} tool cards")
+
+                Call report.AppendLine()
+                Call report.AppendLine($"等待回合耗时：{elapsed / 1000.0:F1}s")
+                Call report.AppendLine()
+                Call report.AppendLine("对话文本片段：")
+                Call report.AppendLine()
+                Call report.AppendLine("```")
+                Call report.AppendLine(Trim(Shorten(If(finalState("text")?.ToString(), ""), 1200)))
+                Call report.AppendLine("```")
+            End If
+
+            ' 5. 工具调用历史视图：会话列表 + 记录表
+            Await EvalAsync(webView, "(() => { window.Harness.switchView('logs'); return 'ok'; })()")
+
+            Await Task.Delay(1500)
+
+            Dim logView As String = Await EvalAsync(webView, "
+                (() => {
+                    return JSON.stringify({
+                        view: window.Harness.state.view,
+                        sessions: document.querySelectorAll('#sidebarBody .list-item').length,
+                        rows: document.querySelectorAll('#editorBody table.grid tbody tr').length,
+                        note: (document.getElementById('editorBody')||{}).innerText
+                    });
+                })()")
+
+            Dim logInfo As JsonNode = JsonNode.Parse(If(logView, "null"))
+
+            failures += Check(report, "切换到工具历史视图",
+                              logInfo IsNot Nothing AndAlso logInfo("view").ToString() = "logs",
+                              logView)
+            failures += Check(report, "工具历史列出日志会话",
+                              logInfo IsNot Nothing AndAlso logInfo("sessions").GetValue(Of Integer)() > 0,
+                              $"{logInfo?("sessions")} sessions")
+            failures += Check(report, "工具调用记录表已加载",
+                              logInfo IsNot Nothing AndAlso logInfo("rows").GetValue(Of Integer)() > 0,
+                              $"{logInfo?("rows")} rows")
+
+            ' 6. 工作区与设置视图的静态检查
+            Dim workspaceView As String = Await EvalAsync(webView, "
+                (() => {
+                    window.Harness.switchView('workspace');
+                    return JSON.stringify({
+                        policies: document.querySelectorAll('#editorBody .policy-option').length,
+                        stats: document.querySelectorAll('#editorBody .stat-card').length
+                    });
+                })()")
+
+            Dim workspaceInfo As JsonNode = JsonNode.Parse(If(workspaceView, "null"))
+
+            failures += Check(report, "工作区视图渲染沙盒档位",
+                              workspaceInfo IsNot Nothing AndAlso workspaceInfo("policies").GetValue(Of Integer)() = 3,
+                              workspaceView)
+            failures += Check(report, "工作区视图渲染统计卡片",
+                              workspaceInfo IsNot Nothing AndAlso workspaceInfo("stats").GetValue(Of Integer)() > 0,
+                              $"{workspaceInfo?("stats")} cards")
+
+            Dim settingsView As String = Await EvalAsync(webView, "
+                (() => {
+                    window.Harness.switchView('settings');
+                    const provider = document.getElementById('cfgProvider');
+                    return JSON.stringify({
+                        provider: provider ? provider.value : null,
+                        model: (document.getElementById('cfgModel')||{}).value,
+                        save: !!document.querySelector('#editorBody .btn-primary')
+                    });
+                })()")
+
+            Dim settingsInfo As JsonNode = JsonNode.Parse(If(settingsView, "null"))
+
+            failures += Check(report, "设置视图填入当前 provider/model",
+                              settingsInfo IsNot Nothing AndAlso
+                              Not String.IsNullOrEmpty(settingsInfo("provider").ToString()) AndAlso
+                              Not String.IsNullOrEmpty(settingsInfo("model").ToString()),
+                              settingsView)
+            failures += Check(report, "设置视图有保存按钮",
+                              settingsInfo IsNot Nothing AndAlso settingsInfo("save").GetValue(Of Boolean)(),
+                              "btn-primary")
+        Catch ex As Exception
+            Call report.AppendLine()
+            Call report.AppendLine($"- [FAIL] 冒烟测试异常：{ex.GetType().Name}: {ex.Message}")
+            Call report.AppendLine()
+            Call report.AppendLine("```")
+            Call report.AppendLine(ex.ToString())
+            Call report.AppendLine("```")
+
+            failures += 1
+        End Try
+
+        Call report.AppendLine()
+        Call report.AppendLine("## 结论")
+        Call report.AppendLine()
+        Call report.AppendLine($"- 失败 {failures} 条")
+
+        Dim path As String = IO.Path.Combine(WorkbenchLog.LogFolder, $"ui-smoke-{stamp}.md")
+        Dim consoleLine As String = $"界面冒烟测试完成：失败 {failures} 条，报告 {path}"
+
+        Try
+            If Not Directory.Exists(WorkbenchLog.LogFolder) Then
+                Call Directory.CreateDirectory(WorkbenchLog.LogFolder)
+            End If
+
+            Call File.WriteAllText(path, report.ToString(), New UTF8Encoding(False))
+            Call WorkbenchLog.Write("ui", consoleLine)
+        Catch ex As Exception
+            Call Console.Error.WriteLine(ex.Message)
+        End Try
+
+        Call Console.WriteLine(consoleLine)
+
+        Call Environment.Exit(If(failures = 0, 0, 1))
+    End Function
+
+    ' ========================================================================
+    ' helpers
+    ' ========================================================================
+
+    ''' <summary>执行一段 JS 并把返回的 JSON 字符串解码成原始文本。</summary>
+    Private Async Function EvalAsync(webView As WebView2, script As String) As Task(Of String)
+        Dim raw As String = Await webView.CoreWebView2.ExecuteScriptAsync(script)
+
+        If String.IsNullOrEmpty(raw) OrElse raw = "null" Then
+            Return ""
+        End If
+
+        Try
+            Dim node As JsonNode = JsonNode.Parse(raw)
+
+            If node Is Nothing Then
+                Return ""
+            End If
+
+            Return node.ToString()
+        Catch ex As Exception
+            Return raw
+        End Try
+    End Function
+
+    Private Function Check(report As StringBuilder, name As String, condition As Boolean, detail As String) As Integer
+        Dim ok As Boolean = DebugAudit.Test(condition, name)
+
+        Call report.AppendLine($"- [{(If(ok, "PASS", "FAIL"))}] {name} — {Shorten(If(detail, ""), 200)}")
+
+        Return If(ok, 0, 1)
+    End Function
+
+    Private Function JsonString(text As String) As String
+        Return BridgeProtocol.Serialize(text)
+    End Function
+
+    Private Function Shorten(text As String, limit As Integer) As String
+        If String.IsNullOrEmpty(text) Then
+            Return ""
+        End If
+
+        Dim oneLine As String = text.Replace(vbCrLf, " ").Replace(vbLf, " ").Trim()
+
+        Return If(oneLine.Length <= limit, oneLine, oneLine.Substring(0, limit) & "…")
+    End Function
+
+End Module

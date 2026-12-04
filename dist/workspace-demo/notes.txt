@@ -1,0 +1,2 @@
+﻿harness workbench demo notes
+- try asking: how many files are in this workspace?

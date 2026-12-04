@@ -1,0 +1,15 @@
+[{
+  "seq": 1,
+  "turnSeq": 1,
+  "roundSeq": 1,
+  "timestampUtc": "2026-12-04T14:13:56.7783244+00:00",
+  "model": "deepseek-v4-flash",
+  "promptTokens": 2672,
+  "completionTokens": 138,
+  "cacheHitTokens": 2432,
+  "cacheMissTokens": 240,
+  "hitRate": 0.9101796407185628,
+  "cumulativePromptTokens": 2672,
+  "cumulativeCompletionTokens": 138
+}
+]

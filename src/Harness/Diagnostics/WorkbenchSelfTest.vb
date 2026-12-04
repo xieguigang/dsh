@@ -1,0 +1,682 @@
+Imports System.Diagnostics
+Imports System.IO
+Imports System.Runtime.InteropServices
+Imports System.Text
+Imports System.Text.Json.Nodes
+Imports System.Threading
+Imports Harness
+Imports Harness.SkillSystem
+Imports Microsoft.VisualBasic.ApplicationServices.Debugging
+Imports Ollama
+
+''' <summary>
+''' <c>--selftest</c> 无头自检：不打开窗口，按顺序验证工作台的每一条链路，
+''' 并用 <see cref="DebugAudit"/> 记录断言结果、生成 JSON 与文本两份报告。
+''' 
+''' 覆盖范围：
+''' 
+''' 1. 前端资源定位（dist\apps 与 index.html / css / js 是否齐全）；
+''' 2. 技能扫描、导入、读取与脚本执行（<see cref="SkillManager"/> + <see cref="ScriptRunner"/>）；
+''' 3. 会话存储（<c>.harness\sessions</c> 的创建 / 读回 / 删除到回收站）；
+''' 4. 工具日志读取（分页、筛选、单条详情、payload 切片）；
+''' 5. 沙盒授权（Readonly / AskPermission / FullControls 三档行为）；
+''' 6. llm.ini 解析与真实 LLM 往返（使用 AthenaDesktop 那份配置）；
+''' 7. 端到端 Agent 回合：模型经技能工具真正执行一次脚本，日志落盘。
+''' 
+''' 用法：<c>HarnessDev.exe --selftest</c>（可配合 <c>--quick</c> 跳过真实 LLM 用例）。
+''' </summary>
+Public Module WorkbenchSelfTest
+
+    <DllImport("kernel32.dll", SetLastError:=True)>
+    Private Function AttachConsole(dwProcessId As Integer) As Boolean
+    End Function
+
+    Private Const AttachParentProcess As Integer = -1
+
+    Dim _checks As Integer
+    Dim _failures As Integer
+    Dim _report As New StringBuilder()
+
+    ''' <summary>运行全部自检。</summary>
+    ''' <returns>进程退出码：0 表示全部通过，1 表示有失败。</returns>
+    Public Function Run() As Integer
+        Call AttachConsole(AttachParentProcess)
+
+        Dim stamp As String = DateTime.Now.ToString("yyyyMMdd-HHmmss")
+        Dim logFolder As String = IO.Path.Combine(Microsoft.VisualBasic.App.ProductProgramData, "logs")
+        Dim jsonPath As String = IO.Path.Combine(logFolder, $"selftest-{stamp}.json")
+        Dim textPath As String = IO.Path.Combine(logFolder, $"selftest-{stamp}.md")
+        Dim quick As Boolean = Environment.GetCommandLineArgs().Any(Function(a) String.Equals(a, "--quick", StringComparison.OrdinalIgnoreCase))
+
+        Call DebugAudit.Reset()
+
+        _checks = 0
+        _failures = 0
+        _report = New StringBuilder()
+
+        Call _report.AppendLine("# Harness 工作台自检报告")
+        Call _report.AppendLine()
+        Call _report.AppendLine($"- 时间：{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}")
+        Call _report.AppendLine($"- 程序：{Microsoft.VisualBasic.App.ExecutablePath}")
+        Call _report.AppendLine($"- 数据目录：{Microsoft.VisualBasic.App.ProductProgramData}")
+        Call _report.AppendLine($"- 快速模式：{If(quick, "是（跳过真实 LLM 用例）", "否")}")
+        Call _report.AppendLine()
+
+        Call DebugAudit.Mark("selftest.start", stamp)
+
+        Dim workspace As String = MakeScratchWorkspace()
+
+        Call RunSection("1. 前端资源", Sub() TestWebUi())
+
+        Dim catalog As SkillCatalog = Nothing
+
+        Call RunSection("2. 技能系统", Sub() catalog = TestSkills(workspace))
+
+        Call RunSection("3. 会话存储", Sub() TestSessionStore(workspace))
+
+        Call RunSection("4. 工具日志读取", Sub() TestToolLogs(workspace))
+
+        Call RunSection("5. 沙盒授权", Sub() TestSandbox(workspace))
+
+        Dim config As LLMConfig = Nothing
+        Dim configFile As String = Nothing
+
+        Call Section("6. LLM 配置与往返")
+
+        If quick Then
+            Call Info("已跳过（--quick）")
+        Else
+            Try
+                Call TestLlmRoundTrip(config, configFile, workspace)
+            Catch ex As Exception
+                Call Check("llm section", False, ex.GetType().Name & ": " & ex.Message)
+                config = Nothing
+            End Try
+        End If
+
+        Call Section("7. 端到端 Agent 回合")
+
+        If quick OrElse config Is Nothing OrElse catalog Is Nothing Then
+            Call Info("已跳过（--quick、缺少配置或技能系统不可用）")
+        Else
+            Try
+                Call TestAgentTurn(config, configFile, catalog, workspace)
+            Catch ex As Exception
+                Call Check("agent section", False, ex.GetType().Name & ": " & ex.Message)
+            End Try
+        End If
+
+        Call Section("结论")
+        Call _report.AppendLine($"- 断言：{_checks} 条，失败 {_failures} 条")
+        Call _report.AppendLine($"- DebugAudit 记录的失败计数：{DebugAudit.FailureCount}")
+        Call _report.AppendLine()
+
+        Try
+            If Not Directory.Exists(logFolder) Then
+                Call Directory.CreateDirectory(logFolder)
+            End If
+
+            Call DebugAudit.SaveReport(jsonPath)
+            Call File.WriteAllText(textPath, _report.ToString(), New UTF8Encoding(False))
+        Catch ex As Exception
+            Call Console.Error.WriteLine("写报告失败: " & ex.Message)
+        End Try
+
+        Call Console.WriteLine()
+        Call Console.WriteLine($"自检完成：{_checks} 条断言，失败 {_failures} 条")
+        Call Console.WriteLine($"  JSON 报告：{jsonPath}")
+        Call Console.WriteLine($"  文本报告：{textPath}")
+
+        Return If(_failures = 0, 0, 1)
+    End Function
+
+    ' ========================================================================
+    ' 1. 前端资源
+    ' ========================================================================
+
+    Private Sub TestWebUi()
+        Dim root As String = AppResourceServer.ResolveAppsRoot()
+
+        Call Check("web root resolved", Directory.Exists(root), root)
+
+        Dim files As String() = {
+            "index.html",
+            "css\vscode-light.css",
+            "css\app.css",
+            "js\bridge.js",
+            "js\app.js",
+            "js\util\dom.js",
+            "js\util\markdown.js",
+            "js\views\chat.js",
+            "js\views\workspace.js",
+            "js\views\skills.js",
+            "js\views\logs.js",
+            "js\views\settings.js"
+        }
+
+        For Each file In files
+            Dim path As String = IO.Path.Combine(root, file)
+            Dim length As Long = If(IO.File.Exists(path), New FileInfo(path).Length, 0)
+
+            Call Check("web resource: " & file, length > 0, $"{length} bytes")
+        Next
+
+        ' index.html 必须引用到全部脚本，否则页面会静默缺功能
+        Dim index As String = File.ReadAllText(IO.Path.Combine(root, "index.html"))
+
+        For Each file In files.Where(Function(f) f.EndsWith(".js", StringComparison.OrdinalIgnoreCase))
+            Call Check("index.html references " & IO.Path.GetFileName(file),
+                       index.Contains(file.Replace("\"c, "/"c)),
+                       file)
+        Next
+    End Sub
+
+    ' ========================================================================
+    ' 2. 技能
+    ' ========================================================================
+
+    Private Function TestSkills(workspace As String) As SkillCatalog
+        Dim root As String = SkillCatalog.DefaultRoot()
+        Dim catalog As New SkillCatalog(root)
+
+        Call catalog.Initialize()
+
+        Call Check("skills root ready", Directory.Exists(root), root)
+
+        ' 演示技能：仓库里随 dist\skills-demo 一起分发，首次自检时导入到全局技能目录
+        If catalog.Manager.GetMetadata("workspace-inventory") Is Nothing Then
+            Dim source As String = LocateDemoSkill()
+
+            If source IsNot Nothing Then
+                Try
+                    Dim imported As String = catalog.Import(source)
+
+                    Call Check("demo skill imported", Not String.IsNullOrEmpty(imported), imported)
+                Catch ex As Exception
+                    Call Check("demo skill imported", False, ex.Message)
+                End Try
+            Else
+                Call Check("demo skill source found", False, "dist\skills-demo\workspace-inventory not found")
+            End If
+        Else
+            Call Info("演示技能已安装，跳过导入")
+        End If
+
+        Dim metadata As SkillMetadata = catalog.Manager.GetMetadata("workspace-inventory")
+
+        Call Check("demo skill scanned", metadata IsNot Nothing, "workspace-inventory")
+
+        If metadata Is Nothing Then
+            Return catalog
+        End If
+
+        Call Check("demo skill enabled by default", catalog.IsEnabled(metadata.Name), metadata.Name)
+
+        Dim content As String = catalog.Manager.ReadSkillFile(metadata.Name, "SKILL.md")
+        Call Check("SKILL.md readable", Not String.IsNullOrEmpty(content), $"{If(content, "").Length} chars")
+
+        Dim resources = catalog.Manager.EnumerateResources(metadata.Name)
+        Call Check("skill ships a script",
+                   resources.Any(Function(r) r.RelativePath.EndsWith("inventory.ps1", StringComparison.OrdinalIgnoreCase)),
+                   resources.Count & " resources")
+
+        Dim definition As SkillDefinition = catalog.Manager.LoadFullSkill(metadata.Name)
+        Call Check("skill definition parsed",
+                   definition IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(definition.ExecutionFlow),
+                   "execution flow section")
+
+        ' 直接跑一次脚本（不经过 LLM），验证解释器选择与工作目录
+        Dim scriptPath As String = IO.Path.Combine(metadata.FolderPath, "scripts\inventory.ps1")
+        Dim runner As New ScriptRunner With {.TimeoutMs = 60000}
+        Dim result As ScriptExecutionResult = runner.Execute(
+            scriptPath,
+            workspace,
+            "-Top 5",
+            New Dictionary(Of String, String) From {{"HARNESS_WORKSPACE", workspace}})
+
+        Call Check("skill script runs", result.Success, $"exit={result.ExitCode} stderr={Shorten(result.Stderr)}")
+        Call Check("skill script reports files", result.Stdout.Contains("totalFiles"), Shorten(result.Stdout))
+
+        Return catalog
+    End Function
+
+    Private Function LocateDemoSkill() As String
+        Dim root As String = AppResourceServer.ResolveAppsRoot()
+        Dim candidates As New List(Of String) From {
+            IO.Path.GetFullPath(IO.Path.Combine(root, "..", "skills-demo", "workspace-inventory")),
+            IO.Path.GetFullPath(IO.Path.Combine(root, "..", "..", "dist", "skills-demo", "workspace-inventory")),
+            IO.Path.GetFullPath(IO.Path.Combine(App.StartupDirectory, "..", "skills-demo", "workspace-inventory"))
+        }
+
+        Return candidates.FirstOrDefault(Function(path) File.Exists(IO.Path.Combine(path, "SKILL.md")))
+    End Function
+
+    ' ========================================================================
+    ' 3. 会话存储
+    ' ========================================================================
+
+    Private Sub TestSessionStore(workspace As String)
+        Dim store As New SessionStore(workspace)
+
+        Call store.EnsureRoot()
+        Call Check("sessions folder", Directory.Exists(store.Root), store.Root)
+
+        Dim meta As SessionMeta = store.Create("自检会话", SecurityPolicy.AskPermission)
+
+        Call Check("session created", meta IsNot Nothing AndAlso Directory.Exists(store.GetFolder(meta.Id)), meta.Id)
+
+        meta.MessageCount = 7
+        Call store.SaveMeta(meta)
+
+        Dim loaded As SessionMeta = store.Read(meta.Id)
+
+        Call Check("session meta roundtrip", loaded IsNot Nothing AndAlso loaded.MessageCount = 7, $"{loaded?.Title}")
+        Call Check("session listed", store.List().Any(Function(item) item.Id = meta.Id), store.List().Count & " sessions")
+        Call Check("messages path inside session", store.MessagesFile(meta.Id).StartsWith(store.GetFolder(meta.Id), StringComparison.OrdinalIgnoreCase), store.MessagesFile(meta.Id))
+
+        Dim renamed As SessionMeta = store.Rename(meta.Id, "重命名后的会话")
+        Call Check("session renamed", renamed IsNot Nothing AndAlso renamed.Title = "重命名后的会话", renamed?.Title)
+
+        Call Check("session deleted", store.Delete(meta.Id), "moved to .trash")
+        Call Check("session folder gone", Not Directory.Exists(store.GetFolder(meta.Id)), store.GetFolder(meta.Id))
+    End Sub
+
+    ' ========================================================================
+    ' 4. 工具日志读取
+    ' ========================================================================
+
+    Private Sub TestToolLogs(workspace As String)
+        Dim runId As String = "selftest-run"
+        Dim folder As String = IO.Path.Combine(IO.Path.Combine(IO.Path.Combine(workspace, Sandbox.ArtifactFolder), ToolCallLogReader.ToolCallsFolder), runId)
+
+        Call Directory.CreateDirectory(IO.Path.Combine(folder, "payloads"))
+
+        Dim records As New JsonArray()
+
+        Call records.Add(BridgeProtocol.J(
+            "seq", 1,
+            "id", "a1",
+            "sessionId", runId,
+            "timestampLocal", DateTimeOffset.Now.ToString("o"),
+            "tool", "list_skills",
+            "source", "skill",
+            "status", "ok",
+            "durationMs", 12.5,
+            "arguments", New JsonObject(),
+            "result", "[]",
+            "resultLength", 2))
+
+        Call records.Add(BridgeProtocol.J(
+            "seq", 2,
+            "id", "a2",
+            "sessionId", runId,
+            "timestampLocal", DateTimeOffset.Now.ToString("o"),
+            "tool", "execute_skill_script",
+            "source", "skill",
+            "status", "denied",
+            "durationMs", 3.1,
+            "arguments", BridgeProtocol.J("skill_name", "workspace-inventory", "script_name", "scripts/inventory.ps1"),
+            "result", "Error: permission denied by the user",
+            "resultLength", 38,
+            "resultPayloadFile", "payloads/0002-test.txt"))
+
+        Call File.WriteAllText(IO.Path.Combine(folder, "tool-calls.json"),
+                               records.ToJsonString(BridgeProtocol.JsonOptions), New UTF8Encoding(False))
+
+        Dim permissions As New JsonArray()
+
+        Call permissions.Add(BridgeProtocol.J(
+            "seq", 1,
+            "sessionId", runId,
+            "operation", "Execute",
+            "target", "F:\demo\scripts\inventory.ps1",
+            "insideWorkspace", False,
+            "granted", False,
+            "reason", "the host denied the request"))
+
+        Call File.WriteAllText(IO.Path.Combine(folder, "permissions.json"),
+                               permissions.ToJsonString(BridgeProtocol.JsonOptions), New UTF8Encoding(False))
+
+        Call File.WriteAllText(IO.Path.Combine(folder, "session.json"),
+                               BridgeProtocol.J("sessionId", runId, "totalCalls", 2, "securityPolicy", "AskPermission").ToJsonString(BridgeProtocol.JsonOptions),
+                               New UTF8Encoding(False))
+
+        Call File.WriteAllText(IO.Path.Combine(folder, "payloads", "0002-test.txt"),
+                               "完整的工具结果文本", New UTF8Encoding(False))
+
+        Dim reader As New ToolCallLogReader(workspace)
+        Dim sessions As JsonArray = reader.Sessions()
+
+        Call Check("tool log session discovered",
+                   sessions.Any(Function(item) item("sessionId").ToString() = runId),
+                   sessions.Count & " sessions")
+
+        Dim page As JsonObject = reader.Records(runId, 0, 100)
+
+        Call Check("tool log record count", page IsNot Nothing AndAlso page("total").ToString() = "2", page("total").ToString())
+
+        Dim filtered As JsonObject = reader.Records(runId, 0, 100, "list_skills")
+
+        Call Check("tool log filter by tool", filtered IsNot Nothing AndAlso filtered("total").ToString() = "1", filtered("total").ToString())
+
+        Dim denied As JsonObject = reader.Records(runId, 0, 100, Nothing, "denied")
+
+        Call Check("tool log filter by status", denied IsNot Nothing AndAlso denied("total").ToString() = "1", denied("total").ToString())
+
+        Dim detailRecord As JsonObject = reader.Record(runId, 2)
+
+        Call Check("tool log record detail", detailRecord IsNot Nothing AndAlso detailRecord("status").ToString() = "denied", detailRecord?.ToJsonString())
+
+        Dim payload As JsonObject = reader.Payload(runId, "payloads/0002-test.txt")
+
+        Call Check("payload slice readable", payload IsNot Nothing AndAlso payload("text").ToString().Contains("工具结果"), payload?.ToJsonString())
+
+        Dim raw As JsonObject = reader.Raw(runId, "tool-calls.json")
+
+        Call Check("raw json readable", raw IsNot Nothing AndAlso raw("text").ToString().Contains("list_skills"), "tool-calls.json")
+
+        Dim open As JsonObject = reader.Open(runId)
+
+        Call Check("session opened with permissions", open IsNot Nothing AndAlso open("permissions").AsArray().Count = 1, "permissions")
+    End Sub
+
+    ' ========================================================================
+    ' 5. 沙盒授权
+    ' ========================================================================
+
+    Private Sub TestSandbox(workspace As String)
+        Dim inside As String = IO.Path.Combine(workspace, "notes.txt")
+        Dim outside As String = IO.Path.Combine(IO.Path.GetTempPath(), "harness-outside.txt")
+
+        Dim readonlySandbox As New Sandbox(workspace, SecurityPolicy.[Readonly])
+
+        Call Check("readonly allows workspace read", readonlySandbox.Authorize(SandboxOperation.Read, inside, True) Is Nothing, "Read")
+        Call Check("readonly denies workspace write", readonlySandbox.Authorize(SandboxOperation.Write, inside, True) IsNot Nothing, "Write")
+        Call Check("readonly denies outside read", readonlySandbox.Authorize(SandboxOperation.Read, outside, False) IsNot Nothing, "outside")
+
+        Dim full As New Sandbox(workspace, SecurityPolicy.FullControls)
+
+        Call Check("full control allows write", full.Authorize(SandboxOperation.Write, inside, True) Is Nothing, "Write")
+        Call Check("full control allows outside", full.Authorize(SandboxOperation.Execute, outside, False) Is Nothing, "Execute")
+
+        Dim ask As New Sandbox(workspace, SecurityPolicy.AskPermission)
+
+        ' 没有宿主订阅 RequestPermission 时，事件不会触发，PermissionGranted 保持 False → 拒绝
+        Call Check("ask permission allows inside read", ask.Authorize(SandboxOperation.Read, inside, True) Is Nothing, "Read")
+        Call Check("ask permission denies without host", ask.Authorize(SandboxOperation.Write, inside, True) IsNot Nothing, "Write")
+
+        Dim resolved As String = Nothing
+
+        Call Check("path resolution inside workspace",
+                   ask.ResolveAndAuthorize("notes.txt", SandboxOperation.Read, resolved) Is Nothing AndAlso
+                   resolved.Equals(inside, StringComparison.OrdinalIgnoreCase),
+                   resolved)
+
+        Call Check("path traversal rejected",
+                   ask.ResolveAndAuthorize("..\..\windows\system32\drivers\etc\hosts", SandboxOperation.Read, resolved) IsNot Nothing,
+                   resolved)
+
+        ' 授权请求在页面未就绪时必须立刻拒绝，而不是把工具线程挂住
+        Dim broker As New PermissionBroker(AddressOf IgnorePush, Function() False)
+        Dim stopwatch As Stopwatch = Stopwatch.StartNew()
+        Dim decision As String = broker.Ask(New PermissionEventArg With {
+            .Operation = SandboxOperation.Execute,
+            .Target = inside
+        })
+        stopwatch.Stop()
+
+        Call Check("permission broker fails fast when ui is not ready",
+                   decision = "deny" AndAlso stopwatch.ElapsedMilliseconds < 1000,
+                   decision & " in " & stopwatch.ElapsedMilliseconds & " ms")
+
+        Call readonlySandbox.CloseToolLog()
+        Call full.CloseToolLog()
+        Call ask.CloseToolLog()
+    End Sub
+
+    ' ========================================================================
+    ' 6. LLM 往返
+    ' ========================================================================
+
+    Private Sub TestLlmRoundTrip(ByRef config As LLMConfig, ByRef configFile As String, workspace As String)
+        Dim store As New LlmConfigStore()
+
+        configFile = store.ActiveFile
+
+        Call Check("llm.ini exists", File.Exists(configFile), configFile)
+
+        config = store.Load()
+
+        Call Check("llm.ini has model", Not String.IsNullOrWhiteSpace(config.model), config.model)
+        Call Check("llm.ini has provider", Not String.IsNullOrWhiteSpace(config.provider), config.provider)
+        Call Check("llm.ini has api key", Not String.IsNullOrWhiteSpace(config.key), LlmConfigStore.Mask(config.key))
+
+        Dim client As LLMClient = Nothing
+
+        Try
+            client = config.CreateLLm()
+
+            Call Check("llm client created", client IsNot Nothing, config.model)
+        Catch ex As Exception
+            Call Check("llm client created", False, ex.Message)
+            config = Nothing
+            Return
+        End Try
+
+        If client Is Nothing Then
+            config = Nothing
+            Return
+        End If
+
+        Try
+            client.system_message = "You are a connectivity probe. Answer with exactly one short line."
+            client.maxRounds = 2
+
+            Dim watch As Stopwatch = Stopwatch.StartNew()
+            Dim task As Task(Of LLMsResponse) = Task.Run(Function() client.Chat("Reply with exactly: HARNESS-OK"))
+            Dim finished As Boolean = task.Wait(TimeSpan.FromSeconds(150))
+            watch.Stop()
+
+            Call Check("llm responds within 150s", finished, watch.Elapsed.TotalSeconds.ToString("F1") & " s")
+
+            If finished AndAlso task.Result IsNot Nothing Then
+                Dim output As String = If(task.Result.output, "")
+
+                ' 模型有时会在词之间插入标点（"HARNESS---- OK"），因此只比较字母与数字
+                Dim normalized As String = New String(output.ToUpperInvariant().Where(Function(c) Char.IsLetterOrDigit(c)).ToArray())
+
+                Call Check("llm answered", Not String.IsNullOrWhiteSpace(output), Shorten(output))
+                Call Check("llm followed the probe", normalized.Contains("HARNESSOK"), Shorten(output))
+                Call Check("llm reported usage", task.Result.usage IsNot Nothing, "usage snapshot")
+
+                Call Info($"模型 {config.model} 往返耗时 {watch.Elapsed.TotalSeconds:F1}s，输出 {output.Length} 字符")
+            End If
+        Catch ex As Exception
+            Call Check("llm roundtrip", False, ex.GetType().Name & ": " & ex.Message)
+        Finally
+            Try
+                client.Dispose()
+            Catch
+            End Try
+        End Try
+    End Sub
+
+    ' ========================================================================
+    ' 7. 端到端 Agent 回合
+    ' ========================================================================
+
+    Private Sub TestAgentTurn(config As LLMConfig, configFile As String, catalog As SkillCatalog, workspace As String)
+        Dim store As New SessionStore(workspace)
+        Dim meta As SessionMeta = store.Create("自检 Agent 回合", SecurityPolicy.FullControls)
+        Dim broker As New PermissionBroker(AddressOf IgnorePush, Function() False)
+
+        Dim session As New AgentSession(
+            store,
+            meta,
+            SecurityPolicy.FullControls,
+            config,
+            configFile,
+            catalog,
+            AddressOf IgnorePush,
+            broker)
+
+        Try
+            Call Check("agent runtime built", session.EnsureBuilt(), session.BuildError)
+
+            If session.BuildError IsNot Nothing Then
+                Return
+            End If
+
+            Dim prompt As String =
+                "Use the workspace-inventory skill on the current workspace: " &
+                "call list_skills, then load_skill('workspace-inventory'), then execute_skill_script for scripts/inventory.ps1. " &
+                "Finally answer with one short sentence that states how many files the workspace contains."
+
+            Dim watch As Stopwatch = Stopwatch.StartNew()
+            Dim task As Task = session.SendAsync(prompt)
+            Dim finished As Boolean = task.Wait(TimeSpan.FromSeconds(240))
+            watch.Stop()
+
+            Call Check("agent turn finished within 240s", finished, watch.Elapsed.TotalSeconds.ToString("F1") & " s")
+
+            Dim transcript As JsonObject = session.Transcript(50)
+            Dim messages As JsonArray = transcript("messages").AsArray()
+
+            Call Check("agent produced messages", messages.Count > 0, messages.Count & " messages")
+
+            Dim answer As String = ""
+
+            For Each node As JsonNode In messages
+                Dim item As JsonObject = TryCast(node, JsonObject)
+
+                If item IsNot Nothing AndAlso item("role").ToString() = "assistant" Then
+                    answer = item("content").ToString()
+                End If
+            Next
+
+            Call Check("agent answered", Not String.IsNullOrWhiteSpace(answer), Shorten(answer))
+
+            ' 工具调用是否落盘（这是“工具调用历史”视图的数据来源）
+            Dim reader As New ToolCallLogReader(workspace)
+            Dim callCount As Integer = 0
+            Dim seen As New List(Of String)()
+
+            For Each node As JsonNode In reader.Sessions()
+                Dim item As JsonObject = TryCast(node, JsonObject)
+
+                If item Is Nothing Then
+                    Continue For
+                End If
+
+                Dim runId As String = item("sessionId").ToString()
+                Dim calls As String = If(item.ContainsKey("totalCalls"), item("totalCalls").ToString(), "?")
+
+                Call seen.Add(runId & "=" & calls)
+
+                If meta.Runs IsNot Nothing AndAlso meta.Runs.Contains(runId) Then
+                    callCount += CInt(If(calls = "?", "0", calls))
+                End If
+            Next
+
+            Call Check("agent tool calls recorded", callCount > 0,
+                       callCount & " calls; runs=[" & String.Join(",", If(meta.Runs, New List(Of String)())) & "]; seen=[" & String.Join(", ", seen) & "]")
+
+            Dim turns As JsonObject = session.Stats()
+
+            Call Info($"Agent 回合：{watch.Elapsed.TotalSeconds:F1}s，消息 {turns("messageCount")} 条，上下文 {turns("contextTokens")} tokens")
+        Catch ex As Exception
+            Call Check("agent turn", False, ex.GetType().Name & ": " & ex.Message)
+        Finally
+            Try
+                Call session.Close()
+            Catch
+            End Try
+        End Try
+    End Sub
+
+    ' ========================================================================
+    ' 辅助
+    ' ========================================================================
+
+    ''' <summary>为自检准备一个干净的临时工作区，并放几个文件让清单脚本有内容可统计。</summary>
+    Private Function MakeScratchWorkspace() As String
+        Dim root As String = IO.Path.Combine(IO.Path.GetTempPath(), "harness-selftest", DateTime.Now.ToString("HHmmss"))
+
+        Call Directory.CreateDirectory(root)
+        Call Directory.CreateDirectory(IO.Path.Combine(root, "data"))
+
+        Call File.WriteAllText(IO.Path.Combine(root, "README.md"), "# selftest workspace" & vbCrLf, New UTF8Encoding(False))
+        Call File.WriteAllText(IO.Path.Combine(root, "notes.txt"), "harness selftest notes" & vbCrLf, New UTF8Encoding(False))
+        Call File.WriteAllText(IO.Path.Combine(root, "data", "measurements.csv"),
+                               "id,value" & vbCrLf & "a,1" & vbCrLf & "b,2" & vbCrLf, New UTF8Encoding(False))
+
+        Call WorkbenchContext.EnsureHarnessFolders(root)
+
+        Return root
+    End Function
+
+    Private Sub Section(title As String)
+        Call Console.WriteLine()
+        Call Console.WriteLine("== " & title & " ==")
+        Call _report.AppendLine("## " & title)
+        Call _report.AppendLine()
+    End Sub
+
+    ''' <summary>跑一个小节；小节内部抛异常时记一条失败，而不是中断整份报告。</summary>
+    Private Sub RunSection(title As String, action As Action)
+        Call Section(title)
+
+        Try
+            Call action()
+        Catch ex As Exception
+            Call Check(title & " section", False, ex.GetType().Name & ": " & ex.Message)
+        End Try
+    End Sub
+
+    Private Sub Check(name As String, condition As Boolean, detail As String)
+        _checks += 1
+
+        Dim ok As Boolean = DebugAudit.Test(condition, name)
+
+        If Not ok Then
+            _failures += 1
+        End If
+
+        Dim line As String = $"- [{(If(ok, "PASS", "FAIL"))}] {name} — {detail}"
+
+        Call Console.WriteLine(line)
+        Call _report.AppendLine(line)
+
+        Call DebugAudit.Mark("check", New Dictionary(Of String, Object) From {
+            {"name", name},
+            {"passed", ok},
+            {"detail", If(detail, "")}
+        })
+    End Sub
+
+    Private Sub Info(message As String)
+        Call Console.WriteLine("  · " & message)
+        Call _report.AppendLine("- " & message)
+
+        Call DebugAudit.Mark("info", message)
+    End Sub
+
+    ''' <summary>自检期间不向任何页面推事件（无头模式没有 WebView2）。</summary>
+    Private Sub IgnorePush(name As String, payload As Object)
+    End Sub
+
+    Private Function Shorten(text As String, Optional limit As Integer = 160) As String
+        If String.IsNullOrEmpty(text) Then
+            Return ""
+        End If
+
+        Dim oneLine As String = text.Replace(vbCrLf, " ").Replace(vbLf, " ").Trim()
+
+        If oneLine.Length <= limit Then
+            Return oneLine
+        End If
+
+        Return oneLine.Substring(0, limit) & "…"
+    End Function
+
+End Module
