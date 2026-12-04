@@ -1,0 +1,1 @@
+{"id":"s-20261204-222343-e3e9","title":"新会话 / New session","createdAt":"2026-12-04T22:23:43.0154212+08:00","updatedAt":"2026-12-04T22:24:40.8703740+08:00","model":"deepseek-v4-flash","provider":"openai://api.deepseek.com","security":"AskPermission","messageCount":0,"runs":["20261204-222343-98e9d1"],"workspace":"G:\\dsh\\dist\\workspace-demo"}
