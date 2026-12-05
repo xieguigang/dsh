@@ -1,5 +1,6 @@
 ﻿Imports System.Diagnostics
 Imports System.IO
+Imports System.Threading.Tasks
 Imports Microsoft.Web.WebView2.Core
 
 ''' <summary>
@@ -13,6 +14,15 @@ Imports Microsoft.Web.WebView2.Core
 ''' </list>
 ''' 
 ''' 界面本身完全由 WebView2 内的页面负责，WinForms 侧不放置任何业务控件。
+''' 
+''' 启动顺序刻意不是「初始化 → 装配 → 导航」的串行流程：
+''' 
+''' 1. 窗体一出现就先盖一层与主题同色的启动画面（<c>#F8F8F8</c> + 标题条 + 状态条），
+'''    因此窗口立刻有内容，用户看到的不是一整块白；
+''' 2. WebView2 在首屏画出来之前保持隐藏——它的 HWND 会盖住普通控件，
+'''    隐藏之后启动画面才真的可见；页面就绪时再一次性显示，避免「白块 → 页面」的跳变；
+''' 3. 浏览器进程启动与 VB 侧运行时装配（技能扫描、状态恢复）并行进行，
+'''    两者互不依赖，串行等待等于把两段耗时相加。
 ''' </summary>
 Public Class FormMain
 
@@ -22,17 +32,43 @@ Public Class FormMain
     Dim _router As CommandRouter
     Dim _smoke As Boolean
     Dim _smokeStarted As Boolean
+    Dim _navigationIssued As Boolean
+    Dim _startupWatch As Stopwatch
+
+    Dim _loading As Panel
+    Dim _loadingTitle As Label
+    Dim _loadingStatus As Label
+    Dim _loadingTrack As Panel
+    Dim _loadingBar As Panel
+    Dim _loadingTimer As Timer
+    Dim _loadingWatchdog As Timer
+    Dim _loadingOffset As Integer
+    Dim _loadingStep As Integer = 1
 
     Private Async Sub FormMain_Load(sender As Object, e As EventArgs) Handles Me.Load
         Dim args As String() = Environment.GetCommandLineArgs()
         Dim devtools As Boolean = args.Any(Function(a) String.Equals(a, "--devtools", StringComparison.OrdinalIgnoreCase))
 
         _smoke = args.Any(Function(a) String.Equals(a, "--smoke", StringComparison.OrdinalIgnoreCase))
+        _startupWatch = Stopwatch.StartNew()
+
+        Call WorkbenchLog.Write("startup", "form load")
+
+        ' 启动画面必须最先出现：它是 WebView2 初始化期间唯一可见的内容
+        Call ShowLoadingOverlay()
+
+        ' WebView2 的 HWND 会盖住普通控件（airspace），所以先隐藏它，页面就绪后再显示
+        WebView21.Visible = False
+        Call ApplyWebViewBackground()
+
+        ' 运行时装配是纯文件 IO（技能扫描 / 状态恢复），和浏览器进程启动并行
+        Dim backend As Task = Task.Run(Sub() BuildBackend())
 
         Try
             Await WebViewLoader.Init(WebView21, enableDevTool:=devtools, verboseDebug:=devtools)
         Catch ex As Exception
             Call My.MyApplication.LogCrash("WebView2 init", ex)
+            Call HideLoadingOverlay()
             Call MessageBox.Show(
                 "WebView2 运行时初始化失败，工作台无法启动。" & vbCrLf & vbCrLf & ex.Message,
                 "Harness Agent 工作台",
@@ -43,40 +79,85 @@ Public Class FormMain
             Return
         End Try
 
-        WebView21.DefaultBackgroundColor = Color.FromArgb(248, 248, 248)
+        Call WorkbenchLog.Write("startup", $"webview ready {_startupWatch.ElapsedMilliseconds}ms")
+
+        Call ApplyWebViewBackground()
 
         Try
-            _bridge = New WebBridge(WebView21)
-            _context = New WorkbenchContext(_bridge)
-            _resource = New AppResourceServer(WebView21, AppResourceServer.ResolveAppsRoot())
-            _router = New CommandRouter()
+            Await backend
+        Catch ex As Exception
+            Call My.MyApplication.LogCrash("workbench runtime init", ex)
+            Call HideLoadingOverlay()
+            Call MessageBox.Show(
+                "工作台运行时初始化失败。" & vbCrLf & vbCrLf & ex.Message,
+                "Harness Agent 工作台",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error)
 
-            Call AppCommands.Register(_router, _context, _bridge, _resource)
-            Call SessionCommands.Register(_router, _context, _bridge)
-            Call SkillCommands.Register(_router, _context, _bridge)
-            Call LogCommands.Register(_router, _context)
+            Call Close()
+            Return
+        End Try
+
+        Call WorkbenchLog.Write("startup", $"backend ready {_startupWatch.ElapsedMilliseconds}ms")
+
+        Try
+            Dim core As CoreWebView2 = WebView21.CoreWebView2
 
             Call _bridge.Attach(AddressOf _router.DispatchAsync)
             Call _resource.Attach()
 
-            AddHandler WebView21.CoreWebView2.NavigationCompleted, AddressOf OnNavigationCompleted
-            AddHandler WebView21.CoreWebView2.ProcessFailed, AddressOf OnProcessFailed
+            AddHandler core.NavigationCompleted, AddressOf OnNavigationCompleted
+            AddHandler core.ProcessFailed, AddressOf OnProcessFailed
 
-            ' 恢复上次的工作区（可能没有），再加载页面；页面会通过 app.init 拉快照
-            Call _context.RestoreLastWorkspace()
+            ' 工作区已经在后台恢复好，这里直接导航；页面通过 app.init 拉快照
+            _navigationIssued = True
             Call _resource.Navigate()
+            Call StartLoadingWatchdog()
 
             If devtools Then
-                Call WebView21.CoreWebView2.OpenDevToolsWindow()
+                Call core.OpenDevToolsWindow()
             End If
         Catch ex As Exception
             Call My.MyApplication.LogCrash("FormMain_Load", ex)
+            Call HideLoadingOverlay()
             Call MessageBox.Show(ex.ToString(), "Harness Agent 工作台 - 启动失败")
         End Try
     End Sub
 
+    ''' <summary>
+    ''' 在后台线程装配运行时：WebView2 的初始化不依赖它，因此不需要占据 UI 线程。
+    ''' 全部字段在最后一次性赋值，中途失败时 <see cref="FormMain_Load"/> 不会拿到半成品。
+    ''' </summary>
+    Private Sub BuildBackend()
+        Dim bridge As New WebBridge(WebView21)
+        Dim context As New WorkbenchContext(bridge)
+        Dim resource As New AppResourceServer(WebView21, AppResourceServer.ResolveAppsRoot())
+        Dim router As New CommandRouter()
+
+        Call AppCommands.Register(router, context, bridge, resource)
+        Call SessionCommands.Register(router, context, bridge)
+        Call SkillCommands.Register(router, context, bridge)
+        Call LogCommands.Register(router, context)
+
+        ' 恢复上次工作区同样是纯文件 IO：扫会话目录、读 state.json、准备 AgentSession
+        Call context.RestoreLastWorkspace()
+
+        _bridge = bridge
+        _context = context
+        _resource = resource
+        _router = router
+    End Sub
+
     ''' <summary>页面加载结束后把焦点交给输入框，省掉用户的一次点击。</summary>
     Private Async Sub OnNavigationCompleted(sender As Object, e As CoreWebView2NavigationCompletedEventArgs)
+        ' 首屏已经画好（或明确失败）：一次性把 WebView 显示出来，启动画面到此结束。
+        ' 只认我们自己发起的导航：初始化阶段隐式的 about:blank 不允许揭幕，否则会露出空白。
+        If _navigationIssued Then
+            Call RevealWebView()
+        End If
+
+        Call WorkbenchLog.Write("startup", $"navigation completed {_startupWatch.ElapsedMilliseconds}ms success={e.IsSuccess}")
+
         Try
             If Not e.IsSuccess Then
                 System.Diagnostics.Debug.WriteLine($"[web] navigation failed: {e.WebErrorStatus}")
@@ -138,6 +219,190 @@ Public Class FormMain
             End If
         Catch
         End Try
+
+        Call HideLoadingOverlay()
+    End Sub
+
+    ' ========================================================================
+    ' 启动画面
+    ' ========================================================================
+
+    ''' <summary>WebView2 之前的底色必须和页面一致，否则显示那一刻会闪白。</summary>
+    Private Sub ApplyWebViewBackground()
+        Try
+            WebView21.DefaultBackgroundColor = Color.FromArgb(248, 248, 248)
+        Catch
+        End Try
+    End Sub
+
+    ''' <summary>
+    ''' 盖一层与主题同色的启动画面：背景取 <c>--bg-sidebar</c>，顶部取
+    ''' <c>--bg-titlebar</c>，底部取 <c>--bg-statusbar</c>，因此真正页面出现时
+    ''' 三个色块的位置与颜色都对得上，观感是一次填充而不是换屏。
+    ''' </summary>
+    Private Sub ShowLoadingOverlay()
+        If _loading IsNot Nothing Then
+            Return
+        End If
+
+        _loading = New Panel With {
+            .Dock = DockStyle.Fill,
+            .BackColor = Color.FromArgb(248, 248, 248)
+        }
+
+        Dim titlebar As New Panel With {
+            .Dock = DockStyle.Top,
+            .Height = 32,
+            .BackColor = Color.FromArgb(221, 221, 221)
+        }
+
+        Dim statusbar As New Panel With {
+            .Dock = DockStyle.Bottom,
+            .Height = 22,
+            .BackColor = Color.FromArgb(0, 95, 184)
+        }
+
+        _loadingTitle = New Label With {
+            .Text = "Harness",
+            .ForeColor = Color.FromArgb(44, 44, 50),
+            .Font = New Font("Segoe UI Semibold", 22.0!, FontStyle.Bold, GraphicsUnit.Point),
+            .AutoSize = False,
+            .TextAlign = ContentAlignment.MiddleCenter,
+            .BackColor = Color.Transparent,
+            .Size = New Size(360, 44)
+        }
+
+        _loadingStatus = New Label With {
+            .Text = "正在启动工作台…",
+            .ForeColor = Color.FromArgb(110, 110, 110),
+            .Font = New Font("Segoe UI", 9.75!, FontStyle.Regular, GraphicsUnit.Point),
+            .AutoSize = False,
+            .TextAlign = ContentAlignment.MiddleCenter,
+            .BackColor = Color.Transparent,
+            .Size = New Size(360, 24)
+        }
+
+        _loadingTrack = New Panel With {
+            .BackColor = Color.FromArgb(228, 230, 241),
+            .Size = New Size(220, 3)
+        }
+
+        _loadingBar = New Panel With {
+            .BackColor = Color.FromArgb(0, 95, 184),
+            .Size = New Size(64, 3)
+        }
+
+        Call _loadingTrack.Controls.Add(_loadingBar)
+        Call _loading.Controls.Add(_loadingTitle)
+        Call _loading.Controls.Add(_loadingStatus)
+        Call _loading.Controls.Add(_loadingTrack)
+        Call _loading.Controls.Add(titlebar)
+        Call _loading.Controls.Add(statusbar)
+        Call Me.Controls.Add(_loading)
+        Call _loading.BringToFront()
+
+        AddHandler _loading.Resize, Sub() CenterLoadingOverlay()
+        Call CenterLoadingOverlay()
+
+        _loadingTimer = New Timer With {.Interval = 16}
+        AddHandler _loadingTimer.Tick, AddressOf OnLoadingTick
+        _loadingTimer.Start()
+    End Sub
+
+    Private Sub CenterLoadingOverlay()
+        If _loading Is Nothing OrElse _loadingTitle Is Nothing Then
+            Return
+        End If
+
+        Dim centerX As Integer = _loading.ClientSize.Width \ 2
+        Dim centerY As Integer = _loading.ClientSize.Height \ 2
+
+        _loadingTitle.SetBounds(centerX - (_loadingTitle.Width \ 2), centerY - 58,
+                                _loadingTitle.Width, _loadingTitle.Height)
+        _loadingStatus.SetBounds(centerX - (_loadingStatus.Width \ 2), centerY,
+                                 _loadingStatus.Width, _loadingStatus.Height)
+        _loadingTrack.SetBounds(centerX - (_loadingTrack.Width \ 2), centerY + 34,
+                                _loadingTrack.Width, _loadingTrack.Height)
+    End Sub
+
+    ''' <summary>一条往返移动的细线：证明程序在动，而不是卡死。</summary>
+    Private Sub OnLoadingTick(sender As Object, e As EventArgs)
+        If _loadingBar Is Nothing OrElse _loadingTrack Is Nothing Then
+            Return
+        End If
+
+        Dim span As Integer = _loadingTrack.ClientSize.Width - _loadingBar.Width
+
+        If span <= 0 Then
+            Return
+        End If
+
+        _loadingOffset += 4 * _loadingStep
+
+        If _loadingOffset <= 0 Then
+            _loadingOffset = 0
+            _loadingStep = 1
+        ElseIf _loadingOffset >= span Then
+            _loadingOffset = span
+            _loadingStep = -1
+        End If
+
+        _loadingBar.Location = New Point(_loadingOffset, 0)
+    End Sub
+
+    ''' <summary>首屏可以显示：先显示 WebView（它会盖住启动画面），再回收启动画面。</summary>
+    Private Sub RevealWebView()
+        Try
+            If Not WebView21.Visible Then
+                WebView21.Visible = True
+            End If
+        Catch
+        End Try
+
+        Call HideLoadingOverlay()
+    End Sub
+
+    Private Sub HideLoadingOverlay()
+        If _loadingTimer IsNot Nothing Then
+            Dim timer As Timer = _loadingTimer
+            _loadingTimer = Nothing
+            RemoveHandler timer.Tick, AddressOf OnLoadingTick
+            timer.Stop()
+            timer.Dispose()
+        End If
+
+        If _loadingWatchdog IsNot Nothing Then
+            Dim watchdog As Timer = _loadingWatchdog
+            _loadingWatchdog = Nothing
+            RemoveHandler watchdog.Tick, AddressOf OnLoadingWatchdog
+            watchdog.Stop()
+            watchdog.Dispose()
+        End If
+
+        If _loading IsNot Nothing Then
+            Me.Controls.Remove(_loading)
+            _loading.Dispose()
+            _loading = Nothing
+        End If
+    End Sub
+
+    ''' <summary>
+    ''' 导航长时间不结束（例如资源服务器出问题）时也要把窗口交出来，
+    ''' 否则启动画面会永远挡住页面自带错误页。
+    ''' </summary>
+    Private Sub StartLoadingWatchdog()
+        If _loading Is Nothing OrElse _loadingWatchdog IsNot Nothing Then
+            Return
+        End If
+
+        _loadingWatchdog = New Timer With {.Interval = 15000}
+        AddHandler _loadingWatchdog.Tick, AddressOf OnLoadingWatchdog
+        _loadingWatchdog.Start()
+    End Sub
+
+    Private Sub OnLoadingWatchdog(sender As Object, e As EventArgs)
+        Call WorkbenchLog.Write("startup", "navigation did not complete within 15s; revealing the web view")
+        Call RevealWebView()
     End Sub
 
 End Class

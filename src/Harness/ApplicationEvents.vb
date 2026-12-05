@@ -1,5 +1,7 @@
 ﻿Imports System.IO
 Imports System.Threading
+Imports System.Threading.Tasks
+Imports Microsoft.Web.WebView2.Core
 
 Namespace My
     ' The following events are available for MyApplication:
@@ -47,6 +49,47 @@ Namespace My
 
                 Call Environment.Exit(exitCode)
             End If
+
+            ' 窗体创建之前就把 WebView2 的浏览器进程拉起来：
+            ' 它与主窗体创建、启动画面绘制并行，首屏等待因此少掉一次冷启动
+            Call PrewarmWebView2()
+        End Sub
+
+        ''' <summary>
+        ''' 预启动 WebView2 环境。真正初始化时 <see cref="CoreWebView2Environment.CreateAsync"/>
+        ''' 会复用同一个用户数据目录的浏览器进程，所以这一步把「启动浏览器」的
+        ''' 时间从串行路径里挪到了窗体创建期间。
+        ''' 
+        ''' 失败一律忽略：真正的初始化会给出完整错误，预启动不能影响启动流程。
+        ''' </summary>
+        Private Shared Sub PrewarmWebView2()
+            Dim args As String() = Environment.GetCommandLineArgs()
+
+            ' --devtools 使用带浏览器日志参数的独立环境，预启动会把那些参数吃掉，跳过
+            If args.Any(Function(arg) String.Equals(arg, "--devtools", StringComparison.OrdinalIgnoreCase)) Then
+                Return
+            End If
+
+            ' 路径必须与 WebViewLoader.Init 完全一致（含末尾斜杠），否则会变成两个数据目录
+            Dim folder As String = Microsoft.VisualBasic.App.ProductProgramData & "/.webView2_cache/"
+
+            Try
+                If Not Directory.Exists(folder) Then
+                    Call Directory.CreateDirectory(folder)
+                End If
+            Catch
+                Return
+            End Try
+
+            Call Task.Run(
+                Async Function() As Task
+                    Try
+                        Await CoreWebView2Environment.CreateAsync(Nothing, folder, Nothing)
+                        Call WorkbenchLog.Write("startup", "webview2 environment prewarmed")
+                    Catch ex As Exception
+                        Call WorkbenchLog.Write("startup", $"webview2 prewarm skipped: {ex.Message}")
+                    End Try
+                End Function)
         End Sub
 
         Private Sub OnThreadException(sender As Object, e As ThreadExceptionEventArgs)
