@@ -81,15 +81,29 @@ Namespace My
                 Return
             End Try
 
-            Call Task.Run(
-                Async Function() As Task
+            ' 用后台线程而不是 Task.Run + Async Function：VB 编译器在异步 lambda
+            ' 上会走一条容易内部崩溃的重写路径，这里没有必须 async 的理由
+            Dim worker As New Threading.Thread(
+                Sub()
                     Try
-                        Await CoreWebView2Environment.CreateAsync(Nothing, folder, Nothing)
+                        ' 没有同步上下文，直接等结果是安全的
+                        CoreWebView2Environment.CreateAsync(Nothing, folder, Nothing).GetAwaiter().GetResult()
                         Call WorkbenchLog.Write("startup", "webview2 environment prewarmed")
                     Catch ex As Exception
                         Call WorkbenchLog.Write("startup", $"webview2 prewarm skipped: {ex.Message}")
                     End Try
-                End Function)
+                End Sub)
+
+            worker.IsBackground = True
+
+            ' WebView2 的环境创建要求调用线程已经进入正确的 COM 单元（STA），
+            ' 线程池线程默认是 MTA，直接调用会报 RPC_E_CHANGED_MODE
+            Try
+                worker.SetApartmentState(ApartmentState.STA)
+            Catch
+            End Try
+
+            Call worker.Start()
         End Sub
 
         Private Sub OnThreadException(sender As Object, e As ThreadExceptionEventArgs)
