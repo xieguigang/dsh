@@ -1,3 +1,4 @@
+Option Infer On
 Imports System.IO
 Imports System.Text
 Imports System.Text.Json
@@ -39,6 +40,8 @@ Public Class WorkbenchContext
     ReadOnly _stateFile As String
     ReadOnly _bridge As WebBridge
     ReadOnly _broker As PermissionBroker
+    ReadOnly _questions As QuestionBroker
+    ReadOnly _planBroker As PlanBroker
     ReadOnly _catalog As SkillCatalog
     ReadOnly _config As New LlmConfigStore()
     ReadOnly _recent As New List(Of String)()
@@ -48,6 +51,7 @@ Public Class WorkbenchContext
     Dim _current As AgentSession
     Dim _workspace As String
     Dim _security As SecurityPolicy = SecurityPolicy.AskPermission
+    Dim _settings As ToolSettings
     Dim _disposed As Boolean
 
     Public Sub New(bridge As WebBridge)
@@ -64,6 +68,14 @@ Public Class WorkbenchContext
         End If
 
         _broker = New PermissionBroker(
+            Sub(name As String, payload As Object) _bridge.Push(name, payload),
+            Function() _bridge.IsReady)
+
+        _questions = New QuestionBroker(
+            Sub(name As String, payload As Object) _bridge.Push(name, payload),
+            Function() _bridge.IsReady)
+
+        _planBroker = New PlanBroker(
             Sub(name As String, payload As Object) _bridge.Push(name, payload),
             Function() _bridge.IsReady)
 
@@ -106,6 +118,27 @@ Public Class WorkbenchContext
     Public ReadOnly Property Broker As PermissionBroker
         Get
             Return _broker
+        End Get
+    End Property
+
+    ''' <summary>模型提问与页面之间的桥。</summary>
+    Public ReadOnly Property Questions As QuestionBroker
+        Get
+            Return _questions
+        End Get
+    End Property
+
+    ''' <summary>计划确认与页面之间的桥。</summary>
+    Public ReadOnly Property PlanBroker As PlanBroker
+        Get
+            Return _planBroker
+        End Get
+    End Property
+
+    ''' <summary>当前工作区的工具启用设置；未打开工作区时为 Nothing。</summary>
+    Public ReadOnly Property Settings As ToolSettings
+        Get
+            Return _settings
         End Get
     End Property
 
@@ -208,6 +241,7 @@ Public Class WorkbenchContext
 
         _store = New SessionStore(full)
         _logs = New ToolCallLogReader(full)
+        _settings = New ToolSettings(full)
         _broker.Workspace = full
 
         Call TouchRecent(full)
@@ -233,6 +267,7 @@ Public Class WorkbenchContext
         _workspace = Nothing
         _store = Nothing
         _logs = Nothing
+        _settings = Nothing
 
         Call SaveState()
     End Sub
@@ -346,6 +381,7 @@ Public Class WorkbenchContext
                 "updatedAt", meta.UpdatedAt,
                 "messageCount", meta.MessageCount,
                 "security", meta.Security,
+                "mode", If(String.IsNullOrEmpty(meta.Mode), WorkModes.ToText(WorkMode.Standard), meta.Mode),
                 "current", _current IsNot Nothing AndAlso _current.SessionId = meta.Id))
         Next
 
@@ -419,6 +455,30 @@ Public Class WorkbenchContext
             Call skills.Add(JsonSerializer.SerializeToNode(item, BridgeProtocol.JsonOptions))
         Next
 
+        ' 工具目录的轻量摘要：首屏与工具浏览器都靠它渲染，
+        ' 完整参数表在 tool.detail 里按需拉取
+        Dim tools As New JsonArray()
+
+        For Each item In ToolCatalog.All()
+            Dim enabled As Boolean
+
+            If _settings Is Nothing Then
+                enabled = Not ToolCatalog.DefaultDisabled().Contains(item.Name, StringComparer.OrdinalIgnoreCase)
+            Else
+                enabled = _settings.IsEnabled(item.Name)
+            End If
+
+            Call tools.Add(BridgeProtocol.J(
+                "name", item.Name,
+                "source", item.Source,
+                "category", item.Category,
+                "summary", Shorten(item.Summary, 240),
+                "enabled", enabled,
+                "readonlySafe", item.ReadonlySafe,
+                "destructive", item.Destructive,
+                "paramCount", item.Parameters.Count))
+        Next
+
         Dim pending As New JsonArray()
 
         For Each item In _broker.Pending()
@@ -445,6 +505,7 @@ Public Class WorkbenchContext
             "session", sessionNode,
             "sessions", SessionList(),
             "skills", skills,
+            "tools", tools,
             "llm", _config.Snapshot(),
             "pendingPermissions", pending)
     End Function
@@ -452,6 +513,14 @@ Public Class WorkbenchContext
     ' ========================================================================
     ' lifecycle
     ' ========================================================================
+
+    Private Shared Function Shorten(text As String, limit As Integer) As String
+        If String.IsNullOrEmpty(text) OrElse text.Length <= limit Then
+            Return text
+        End If
+
+        Return text.Substring(0, limit) & "…"
+    End Function
 
     Private Function CreateRuntime(meta As SessionMeta) As AgentSession
         If meta Is Nothing OrElse _store Is Nothing Then
@@ -468,7 +537,10 @@ Public Class WorkbenchContext
             _config.ActiveFile,
             _catalog,
             Sub(name As String, payload As Object) _bridge.Push(name, payload),
-            _broker)
+            _broker,
+            _settings,
+            _questions,
+            _planBroker)
     End Function
 
     Private Sub CloseCurrent()

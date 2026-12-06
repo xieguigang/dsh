@@ -45,6 +45,23 @@ Public Module BridgeProtocol
     ''' （payload: <c>sessionId, turn, added[], modified[], deleted[]</c>）。
     ''' </summary>
     Public Const EventWorkspaceChanged As String = "workspace.changed"
+    ''' <summary>
+    ''' 一次生成过程中 / 结束时的 token 用量快照
+    ''' （payload: <c>sessionId, live, elapsedMs, tokensPerSecond, lastRound, turnUsage, cumulative...</c>）。
+    ''' </summary>
+    Public Const EventLlmUsage As String = "llm.usage"
+    ''' <summary>模型通过 <c>ask_user_question</c> 提问，页面需要弹出问答界面。</summary>
+    Public Const EventQuestion As String = "question.request"
+    ''' <summary>一条提问已被回答、取消或超时。</summary>
+    Public Const EventQuestionClosed As String = "question.closed"
+    ''' <summary>计划模式下模型提交了计划，等待用户批准。</summary>
+    Public Const EventPlan As String = "plan.request"
+    ''' <summary>一条计划请求已结束（批准 / 拒绝 / 超时）。</summary>
+    Public Const EventPlanClosed As String = "plan.closed"
+    ''' <summary>计划正文或待办清单更新（payload: <c>plan, todos, status</c>）。</summary>
+    Public Const EventPlanUpdated As String = "plan.update"
+    ''' <summary>待办清单的单项状态变化（payload: <c>todos</c>）。</summary>
+    Public Const EventTodo As String = "todo.update"
 
     ''' <summary>
     ''' 统一序列化选项：忽略空值、不转义中文与斜杠、属性名保持代码中的写法

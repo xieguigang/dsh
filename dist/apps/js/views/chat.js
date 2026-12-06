@@ -15,7 +15,8 @@
         think: '',
         output: '',
         tools: [],
-        nodes: null
+        nodes: null,
+        drawer: null
     };
 
     let pendingRender = null;
@@ -220,6 +221,9 @@
     }
 
     function renderComposer(state) {
+        const session = state.session || {};
+        const mode = session.mode || 'Standard';
+
         const textarea = el('textarea', {
             id: 'chatInput',
             rows: '1',
@@ -252,6 +256,12 @@
             onclick: function () { stop(); }
         }, ['停止']);
 
+        const usageButton = el('button', {
+            class: 'btn btn-outline btn-sm',
+            title: '查看 token 用量：本轮、累计与逐请求明细',
+            onclick: function () { openUsageDrawer(state); }
+        }, ['用量']);
+
         function send() {
             const text = textarea.value.trim();
 
@@ -263,19 +273,295 @@
             callSend(text);
         }
 
+        // ---- 工作模式切换 ------------------------------------------------
+
+        function modeButton(value, label) {
+            return el('button', {
+                class: 'mode-option' + (mode === value ? ' active' : ''),
+                title: modeDescription(value),
+                onclick: function () { switchMode(value); }
+            }, [label]);
+        }
+
+        const modeSwitch = el('div', { class: 'mode-switch' }, [
+            modeButton('Standard', '标准'),
+            modeButton('Plan', '计划'),
+            modeButton('Ask', '问答')
+        ]);
+
+        // ---- 待办清单 ----------------------------------------------------
+
+        const todoPanel = renderTodoPanel(state);
+
+        const enabledSkills = (state.skills || []).filter(function (s) { return s.enabled; }).length;
+        const enabledTools = session.toolsEnabled || 0;
+        const liveSpeed = state.liveUsage && state.liveUsage.tokensPerSecond;
+
         const info = el('span', {
             class: 'composer-hints',
             id: 'composerHints'
-        }, [el('span', { text: (state.skills || []).filter(function (s) { return s.enabled; }).length + ' 个技能可用' })]);
+        }, [
+            el('span', { id: 'composerHintsText', text: enabledSkills + ' 个技能 · ' + enabledTools + ' 个工具可用' }),
+            liveSpeed ? el('span', { class: 'composer-speed', text: ' · ' + liveSpeed.toFixed(1) + ' tok/s' }) : null
+        ]);
 
         return el('div', { class: 'chat-composer' }, [
+            todoPanel,
             el('div', { class: 'composer-inner' }, [
                 textarea,
                 el('div', { class: 'composer-toolbar' }, [
-                    info,
-                    el('div', { class: 'composer-actions' }, [stopButton, sendButton])
+                    el('div', { class: 'composer-left' }, [modeSwitch, info]),
+                    el('div', { class: 'composer-actions' }, [usageButton, stopButton, sendButton])
                 ])
             ])
+        ]);
+    }
+
+    // ==================================================================
+    // 工作模式
+    // ==================================================================
+
+    function modeDescription(mode) {
+        switch (mode) {
+            case 'Plan': return '先提问确认意图，再给出计划与待办清单，批准后才开始执行。';
+            case 'Ask': return '只读问答：只读取工作区文件来回答，不写文件、不执行脚本。';
+            default: return '直接开工；只有目标含糊时才提问确认方向。';
+        }
+    }
+
+    function switchMode(mode) {
+        const H = window.Harness;
+
+        if (live.active) {
+            H.toast('生成中不能切换模式，请先停止或在下一轮切换', 'error');
+            return;
+        }
+
+        H.call('session.mode', { mode: mode })
+            .then(function (result) {
+                if (result && result.stats) {
+                    H.state.session = result.stats;
+                }
+
+                H.toast('已切换到「' + ((result && result.modeLabel) || mode) + '」模式', 'ok');
+                H.render();
+            })
+            .catch(H.fail);
+    }
+
+    // ==================================================================
+    // 待办清单面板
+    // ==================================================================
+
+    function renderTodoPanel(state) {
+        const plan = state.plan || (state.session && state.session.plan) || null;
+        const todos = (plan && plan.todos) || [];
+
+        if (todos.length === 0) {
+            return null;
+        }
+
+        const completed = plan.completed || 0;
+        const total = plan.total || todos.length;
+        const list = el('div', { class: 'todo-list' });
+
+        todos.forEach(function (todo) {
+            list.appendChild(el('div', {
+                class: 'todo-item status-' + (todo.status || 'pending'),
+                title: todo.note || ''
+            }, [
+                el('span', { class: 'todo-mark', text: todoMark(todo.status) }),
+                el('span', { class: 'todo-title', text: todo.title || '' }),
+                el('span', { class: 'todo-status', text: todoStatusLabel(todo.status) })
+            ]));
+        });
+
+        return el('div', { class: 'todo-panel', id: 'todoPanel' }, [
+            el('div', { class: 'todo-panel-head' }, [
+                el('span', { class: 'todo-panel-title', text: '计划待办' }),
+                el('span', { class: 'chip chip-outline', text: plan.status === 'approved' ? '已批准' : (plan.status === 'rejected' ? '待修改' : '草稿') }),
+                el('span', { class: 'todo-progress', text: completed + ' / ' + total })
+            ]),
+            list
+        ]);
+    }
+
+    function todoMark(status) {
+        switch (status) {
+            case 'completed': return '✓';
+            case 'in_progress': return '▸';
+            default: return '○';
+        }
+    }
+
+    function todoStatusLabel(status) {
+        switch (status) {
+            case 'completed': return '完成';
+            case 'in_progress': return '进行中';
+            default: return '待办';
+        }
+    }
+
+    /** 只重绘待办面板，避免整页重建把输入框里的草稿清掉。 */
+    function refreshTodoPanel(state) {
+        const host = document.querySelector('.chat-composer');
+
+        if (!host) {
+            return;
+        }
+
+        const existing = document.getElementById('todoPanel');
+        const next = renderTodoPanel(state);
+
+        if (existing) {
+            existing.parentNode.removeChild(existing);
+        }
+
+        if (next) {
+            host.insertBefore(next, host.firstChild);
+        }
+    }
+
+    // ==================================================================
+    // 用量抽屉
+    // ==================================================================
+
+    function openUsageDrawer(state) {
+        if (live.drawer) {
+            live.drawer.backdrop.remove();
+            live.drawer.panel.remove();
+            live.drawer = null;
+        }
+
+        const backdrop = el('div', { class: 'drawer-backdrop', onclick: closeUsageDrawer });
+        const panel = el('div', { class: 'drawer usage-drawer' });
+        const body = el('div', { class: 'drawer-body' });
+
+        const refreshButton = el('button', {
+            class: 'btn btn-sm btn-outline', title: '刷新用量明细',
+            onclick: function () { loadUsage(state, body); }
+        }, ['刷新']);
+
+        const header = el('div', { class: 'drawer-header' }, [
+            el('h2', { text: 'Token 用量' }),
+            el('div', { class: 'drawer-actions' }, [
+                refreshButton,
+                el('button', { class: 'icon-button', title: '关闭', onclick: closeUsageDrawer }, [el('span', { text: '×' })])
+            ])
+        ]);
+
+        panel.appendChild(header);
+        panel.appendChild(body);
+        document.body.appendChild(backdrop);
+        document.body.appendChild(panel);
+
+        live.drawer = { backdrop: backdrop, panel: panel };
+
+        loadUsage(state, body);
+    }
+
+    function closeUsageDrawer() {
+        if (!live.drawer) {
+            return;
+        }
+
+        live.drawer.backdrop.remove();
+        live.drawer.panel.remove();
+        live.drawer = null;
+    }
+
+    function loadUsage(state, body) {
+        window.Harness.call('session.usage', { max: 60 })
+            .then(function (data) {
+                D.clear(body);
+                renderUsage(data || {}, state, body);
+            })
+            .catch(function (error) {
+                D.clear(body);
+                body.appendChild(el('p', { class: 'muted', text: '读取失败：' + error.message }));
+            });
+    }
+
+    function renderUsage(data, state, body) {
+        const usage = data.usage || {};
+        const lastTurn = usage.lastTurn || {};
+        const lastRound = usage.lastRound || {};
+        const num = D.fmtNumber;
+
+        body.appendChild(el('h3', { class: 'section-title', text: '累计（本会话）' }));
+        body.appendChild(el('div', { class: 'stat-grid' }, [
+            statCard('输入 tokens', num(usage.promptTokens), 'prompt_tokens 累计'),
+            statCard('输出 tokens', num(usage.completionTokens), 'completion_tokens 累计'),
+            statCard('缓存命中', num(usage.cacheHitTokens), usage.cacheSupported ? '命中 / (命中 + 未命中)' : '后端不支持'),
+            statCard('缓存未命中', num(usage.cacheMissTokens), usage.cacheSupported ? '' : '后端不支持'),
+            statCard('命中率', usage.cacheSupported ? Math.round((usage.cacheHitRate || 0) * 100) + '%' : '—', '整个会话累计'),
+            statCard('上下文', num(usage.contextTokens) + ' / ' + num(usage.maxContextTokens), '估算的上下文占用')
+        ]));
+
+        body.appendChild(el('h3', { class: 'section-title', text: '上一轮' }));
+
+        if (!lastTurn || !lastTurn.at) {
+            body.appendChild(el('p', { class: 'muted', text: '还没有完成过一轮生成。' }));
+        } else {
+            body.appendChild(el('div', { class: 'stat-grid' }, [
+                statCard('输出速度', (lastTurn.tokensPerSecond || 0).toFixed(1) + ' tok/s', '精确值：token / 流式时长'),
+                statCard('首字延迟', D.fmtDuration(lastTurn.firstTokenMs || 0), '从请求发出到第一个片段'),
+                statCard('流式时长', D.fmtDuration(lastTurn.streamMs || 0), '全部轮次的生成时间之和'),
+                statCard('本轮耗时', D.fmtDuration(lastTurn.durationMs || 0), '含工具调用'),
+                statCard('输入 / 输出', num(lastTurn.promptTokens) + ' / ' + num(lastTurn.completionTokens), (lastTurn.rounds || 0) + ' 轮请求'),
+                statCard('本轮缓存', num(lastTurn.cacheHitTokens) + ' / ' + num(lastTurn.cacheMissTokens),
+                    lastTurn.cacheSupported ? '命中 / 未命中' : '后端不支持')
+            ]));
+
+            if (lastRound && lastRound.at) {
+                body.appendChild(el('p', { class: 'inline-hint' }, [
+                    el('span', { text: '最近一次请求：' + num(lastRound.promptTokens) + ' 输入 / ' + num(lastRound.completionTokens) + ' 输出 · ' }),
+                    el('span', { text: (lastRound.tokensPerSecond || 0).toFixed(1) + ' tok/s · 首字 ' + D.fmtDuration(lastRound.firstTokenMs || 0) })
+                ]));
+            }
+        }
+
+        const history = data.history || [];
+
+        body.appendChild(el('h3', { class: 'section-title', text: '逐请求明细' }));
+
+        if (history.length === 0) {
+            body.appendChild(el('p', { class: 'muted', text: '还没有记录到任何请求。' }));
+            return;
+        }
+
+        const head = el('thead', {}, [
+            el('tr', {}, [
+                el('th', { text: '时间' }),
+                el('th', { text: '输入' }),
+                el('th', { text: '输出' }),
+                el('th', { text: '命中' }),
+                el('th', { text: '未命中' }),
+                el('th', { text: '命中率' })
+            ])
+        ]);
+
+        const tbody = el('tbody', {});
+
+        history.slice().reverse().forEach(function (record) {
+            tbody.appendChild(el('tr', {}, [
+                el('td', { class: 'mono', text: D.fmtTime(record.at) }),
+                el('td', { class: 'num', text: num(record.promptTokens) }),
+                el('td', { class: 'num', text: num(record.completionTokens) }),
+                el('td', { class: 'num', text: num(record.cacheHitTokens) }),
+                el('td', { class: 'num', text: num(record.cacheMissTokens) }),
+                el('td', { class: 'num', text: record.cacheSupported ? Math.round((record.hitRate || 0) * 100) + '%' : '—' })
+            ]));
+        });
+
+        body.appendChild(el('div', { class: 'table-wrap' }, [el('table', { class: 'grid' }, [head, tbody])]));
+    }
+
+    function statCard(label, value, hint) {
+        return el('div', { class: 'stat-card' }, [
+            el('div', { class: 'label', text: label }),
+            el('div', { class: 'value', text: String(value === undefined || value === null ? '—' : value) }),
+            hint ? el('div', { class: 'hint', text: hint }) : null
         ]);
     }
 
@@ -817,6 +1103,19 @@
             return true;
         }
 
+        if (name === 'plan.update' || name === 'todo.update') {
+            state.plan = payload || null;
+
+            if (state.session && payload) {
+                state.session.plan = payload;
+            }
+
+            refreshTodoPanel(state);
+            window.Harness.renderChrome();
+
+            return true;
+        }
+
         if (name === 'llm.state') {
             if (payload && payload.sessionId && state.session && payload.sessionId !== state.session.sessionId) {
                 return true;
@@ -837,9 +1136,12 @@
             live.think = '';
             live.output = '';
             live.tools = [];
+            state.liveUsage = null;
 
             if (payload.stats) {
                 state.session = payload.stats;
+                state.usage = payload.stats.usage || state.usage;
+                state.plan = payload.stats.plan || state.plan;
             }
 
             if (payload.error) {
@@ -868,6 +1170,8 @@
             live.output = '';
             live.tools = [];
             live.nodes = null;
+
+            closeUsageDrawer();
         }
     };
 })();

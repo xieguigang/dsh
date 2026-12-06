@@ -7,6 +7,7 @@
 
     const D = window.HarnessDom;
     const el = D.el;
+    const MD = window.HarnessMarkdown;
     const bridge = window.HarnessBridge;
 
     const dom = {
@@ -18,9 +19,11 @@
         statusConnection: document.getElementById('statusConnection'),
         statusConnectionText: document.getElementById('statusConnectionText'),
         statusModel: document.getElementById('statusModel'),
+        statusMode: document.getElementById('statusMode'),
         statusPolicy: document.getElementById('statusPolicy'),
         statusWorkspace: document.getElementById('statusWorkspace'),
         statusBusy: document.getElementById('statusBusy'),
+        statusSpeed: document.getElementById('statusSpeed'),
         statusTokens: document.getElementById('statusTokens'),
         statusCache: document.getElementById('statusCache'),
         activityDot: document.getElementById('activitySkillDot'),
@@ -30,7 +33,20 @@
         permScope: document.getElementById('permissionScope'),
         permJustification: document.getElementById('permissionJustification'),
         permCountdown: document.getElementById('permissionCountdown'),
-        permSubtitle: document.getElementById('permissionSubtitle')
+        permSubtitle: document.getElementById('permissionSubtitle'),
+        questionBackdrop: document.getElementById('questionBackdrop'),
+        questionSubtitle: document.getElementById('questionSubtitle'),
+        questionBody: document.getElementById('questionBody'),
+        questionDecline: document.getElementById('questionDecline'),
+        questionSubmit: document.getElementById('questionSubmit'),
+        planBackdrop: document.getElementById('planBackdrop'),
+        planTitle: document.getElementById('planTitle'),
+        planSubtitle: document.getElementById('planSubtitle'),
+        planPreview: document.getElementById('planPreview'),
+        planTodoPreview: document.getElementById('planTodoPreview'),
+        planFeedback: document.getElementById('planFeedback'),
+        planApprove: document.getElementById('planApprove'),
+        planReject: document.getElementById('planReject')
     };
 
     const state = {
@@ -40,10 +56,16 @@
         session: null,
         sessions: [],
         skills: [],
+        tools: [],
         llm: {},
         transcript: null,
+        plan: null,
+        usage: null,
+        liveUsage: null,
         optimisticUser: null,
         permission: null,
+        question: null,
+        planRequest: null,
         booted: false,
         initError: null
     };
@@ -60,6 +82,22 @@
             case 'Readonly': return '只读';
             case 'FullControls': return '完全控制';
             default: return '询问';
+        }
+    }
+
+    function modeLabel(mode) {
+        switch (mode) {
+            case 'Plan': return '计划';
+            case 'Ask': return '问答';
+            default: return '标准';
+        }
+    }
+
+    function modeDescription(mode) {
+        switch (mode) {
+            case 'Plan': return '先提问确认意图，再给出计划与待办清单，批准后才开始执行。';
+            case 'Ask': return '只读问答：只读取工作区文件来回答，不写文件、不执行脚本。';
+            default: return '直接开工；只有目标含糊时才提问确认方向。';
         }
     }
 
@@ -117,11 +155,19 @@
         state.session = snapshot.session || null;
         state.sessions = snapshot.sessions || [];
         state.skills = snapshot.skills || [];
+        state.tools = snapshot.tools || state.tools || [];
         state.llm = snapshot.llm || {};
+
+        if (state.session) {
+            state.plan = state.session.plan || null;
+            state.usage = state.session.usage || state.usage;
+        }
 
         if (snapshot.pendingPermissions && snapshot.pendingPermissions.length > 0) {
             showPermission(snapshot.pendingPermissions[0]);
         }
+
+        loadPendingQuestion();
     }
 
     function refresh() {
@@ -183,7 +229,9 @@
         dom.modelBadge.title = llm.provider || '';
 
         dom.statusModel.textContent = model;
-        dom.statusPolicy.textContent = '沙盒：' + policyLabel(session.security || workspace.security);
+        dom.statusMode.textContent = '模式：' + (session.modeLabel || modeLabel(session.mode));
+        dom.statusMode.title = modeDescription(session.mode);
+        dom.statusPolicy.textContent = '沙盒：' + policyLabel(session.effectiveSecurity || session.security || workspace.security);
 
         dom.statusWorkspace.textContent = workspace.path ? baseName(workspace.path) : '无工作区';
         dom.statusWorkspace.title = workspace.path || '';
@@ -199,11 +247,30 @@
             D.fmtNumber(session.promptTokens || 0) + '↑ ' + D.fmtNumber(session.completionTokens || 0) + '↓';
         dom.statusTokens.title = '上下文估算 token / 累计输入 / 累计输出';
 
+        const usage = state.usage || session.usage || {};
+        const lastTurn = usage.lastTurn || {};
+        const live = state.liveUsage;
+
         if (session.cacheSupported && session.cacheHitRate > 0) {
             dom.statusCache.hidden = false;
             dom.statusCache.textContent = '缓存命中 ' + Math.round(session.cacheHitRate * 100) + '%';
+            dom.statusCache.title = '命中 ' + D.fmtNumber(usage.cacheHitTokens || 0) +
+                ' / 未命中 ' + D.fmtNumber(usage.cacheMissTokens || 0);
         } else {
             dom.statusCache.hidden = true;
+        }
+
+        const speed = live && live.tokensPerSecond ? live.tokensPerSecond : (lastTurn.tokensPerSecond || 0);
+
+        if (speed > 0) {
+            dom.statusSpeed.hidden = false;
+            dom.statusSpeed.textContent = speed.toFixed(1) + ' tok/s' + (live ? '（估算）' : '');
+            dom.statusSpeed.title = live
+                ? '生成中的估算速度，回合结束后换成精确值'
+                : '上一轮的输出速度：' + D.fmtNumber(lastTurn.completionTokens || 0) + ' tokens / ' +
+                  D.fmtDuration(lastTurn.streamMs || 0) + ' 流式时长';
+        } else {
+            dom.statusSpeed.hidden = true;
         }
 
         const enabledSkills = (state.skills || []).filter(function (skill) { return skill.enabled; }).length;
@@ -388,6 +455,232 @@
     }
 
     // ==================================================================
+    // 模型提问 / 计划确认
+    // ==================================================================
+
+    function showQuestion(payload) {
+        if (!payload || !payload.id || !payload.questions) {
+            return;
+        }
+
+        state.question = payload;
+
+        const count = payload.questions.length;
+
+        dom.questionSubtitle.textContent = count + ' 个问题 · 回答后模型会继续根据这些答案工作';
+        D.clear(dom.questionBody);
+
+        payload.questions.forEach(function (question) {
+            dom.questionBody.appendChild(renderQuestion(question));
+        });
+
+        dom.questionBackdrop.hidden = false;
+
+        const firstInput = dom.questionBody.querySelector('input, textarea');
+
+        if (firstInput) {
+            firstInput.focus();
+        }
+    }
+
+    function renderQuestion(question) {
+        const box = el('div', { class: 'question-item', dataset: { questionId: question.id || '' } });
+
+        box.appendChild(el('div', { class: 'question-head' }, [
+            question.header ? el('span', { class: 'chip chip-outline', text: question.header }) : null,
+            el('span', { class: 'question-text', text: question.question || '' })
+        ]));
+
+        const options = question.options || [];
+
+        if (options.length > 0) {
+            const list = el('div', { class: 'question-options' });
+
+            options.forEach(function (choice, index) {
+                const input = el('input', {
+                    type: question.multiSelect ? 'checkbox' : 'radio',
+                    name: 'q_' + (question.id || index),
+                    value: choice.label || ('选项 ' + (index + 1))
+                });
+
+                if (!question.multiSelect && index === 0) {
+                    input.checked = true;
+                }
+
+                list.appendChild(el('label', { class: 'question-option' }, [
+                    input,
+                    el('span', { class: 'question-option-main' }, [
+                        el('span', { class: 'question-option-label', text: choice.label || '' }),
+                        choice.description ? el('span', { class: 'question-option-desc', text: choice.description }) : null
+                    ])
+                ]));
+            });
+
+            box.appendChild(list);
+        } else {
+            box.appendChild(el('textarea', {
+                class: 'question-input',
+                rows: '2',
+                placeholder: '输入你的回答…'
+            }));
+        }
+
+        return box;
+    }
+
+    function collectAnswers() {
+        const answers = {};
+
+        Array.prototype.forEach.call(dom.questionBody.querySelectorAll('.question-item'), function (item) {
+            const id = item.dataset.questionId;
+
+            if (!id) {
+                return;
+            }
+
+            const checked = item.querySelectorAll('input:checked');
+
+            if (checked.length > 0) {
+                answers[id] = Array.prototype.map.call(checked, function (input) {
+                    return input.value;
+                }).join(', ');
+
+                return;
+            }
+
+            const textarea = item.querySelector('textarea');
+
+            if (textarea) {
+                answers[id] = textarea.value.trim();
+            }
+        });
+
+        return answers;
+    }
+
+    function submitQuestion() {
+        const question = state.question;
+
+        if (!question) {
+            hideQuestion();
+            return;
+        }
+
+        const answers = collectAnswers();
+
+        hideQuestion();
+
+        call('question.resolve', { id: question.id, answers: answers })
+            .then(function (result) {
+                if (!result.applied) {
+                    toast('这条提问已经失效（可能已超时）', 'error');
+                }
+            })
+            .catch(fail);
+    }
+
+    function declineQuestion() {
+        const question = state.question;
+
+        hideQuestion();
+
+        if (!question) {
+            return;
+        }
+
+        // 空答案集合在宿主侧按「取消提问」处理，模型会收到 declined 结果
+        call('question.resolve', { id: question.id, answers: {} }).catch(function () {});
+    }
+
+    function hideQuestion() {
+        state.question = null;
+        dom.questionBackdrop.hidden = true;
+    }
+
+    function showPlan(payload) {
+        if (!payload || !payload.id) {
+            return;
+        }
+
+        state.planRequest = payload;
+        dom.planPreview.innerHTML = MD.render(payload.plan || '');
+        D.clear(dom.planTodoPreview);
+
+        (payload.todos || []).forEach(function (todo) {
+            dom.planTodoPreview.appendChild(el('div', {
+                class: 'todo-item status-' + (todo.status || 'pending')
+            }, [
+                el('span', { class: 'todo-mark', text: todoMark(todo.status) }),
+                el('span', { class: 'todo-title', text: todo.title || '' })
+            ]));
+        });
+
+        dom.planFeedback.value = '';
+        dom.planBackdrop.hidden = false;
+    }
+
+    function hidePlan() {
+        state.planRequest = null;
+        dom.planBackdrop.hidden = true;
+    }
+
+    function resolvePlan(approved) {
+        const request = state.planRequest;
+        const feedback = dom.planFeedback.value.trim();
+
+        hidePlan();
+
+        if (!request) {
+            return;
+        }
+
+        call('plan.resolve', {
+            id: request.id,
+            decision: approved ? 'approve' : 'reject',
+            feedback: feedback
+        })
+            .then(function (result) {
+                if (!result.applied) {
+                    toast('这条计划请求已经失效（可能已超时）', 'error');
+                } else if (approved) {
+                    toast('已批准计划，模型开始执行', 'ok');
+                }
+            })
+            .catch(fail);
+    }
+
+    function todoMark(status) {
+        switch (status) {
+            case 'completed': return '✓';
+            case 'in_progress': return '▸';
+            default: return '○';
+        }
+    }
+
+    /** 页面刷新后重新捡起未决的提问 / 计划请求。 */
+    function loadPendingQuestion() {
+        if (!state.question) {
+            call('question.pending').then(function (result) {
+                const items = (result && result.pending) || [];
+
+                if (items.length > 0 && !state.question) {
+                    showQuestion(items[0]);
+                }
+            }).catch(function () {});
+        }
+
+        if (!state.planRequest) {
+            call('plan.pending').then(function (result) {
+                const items = (result && result.pending) || [];
+
+                if (items.length > 0 && !state.planRequest) {
+                    showPlan(items[0]);
+                }
+            }).catch(function () {});
+        }
+    }
+
+    // ==================================================================
     // 事件
     // ==================================================================
 
@@ -411,6 +704,30 @@
             return;
         }
 
+        if (name === 'question.request') {
+            showQuestion(payload);
+            return;
+        }
+
+        if (name === 'question.closed') {
+            if (state.question && (!payload.id || payload.id === state.question.id)) {
+                hideQuestion();
+            }
+            return;
+        }
+
+        if (name === 'plan.request') {
+            showPlan(payload);
+            return;
+        }
+
+        if (name === 'plan.closed') {
+            if (state.planRequest && (!payload.id || payload.id === state.planRequest.id)) {
+                hidePlan();
+            }
+            return;
+        }
+
         if (name === 'app.status') {
             refresh();
 
@@ -421,9 +738,53 @@
             return;
         }
 
+        if (name === 'llm.usage') {
+            if (payload && payload.live) {
+                state.liveUsage = payload;
+            } else {
+                state.liveUsage = null;
+
+                if (payload) {
+                    state.usage = Object.assign({}, state.usage || {}, { lastTurn: payload });
+                }
+            }
+
+            updateSpeedHint();
+            renderChrome();
+
+            return;
+        }
+
+        if (name === 'plan.update' || name === 'todo.update') {
+            state.plan = payload || null;
+
+            if (state.session && payload) {
+                state.session.plan = payload;
+            }
+
+            return;
+        }
+
         if (name === 'tool.call') {
             renderChrome();
         }
+    }
+
+    /** 输入区右侧的实时 tok/s（不重建 DOM，避免打断输入）。 */
+    function updateSpeedHint() {
+        const hints = document.getElementById('composerHints');
+
+        if (!hints) {
+            return;
+        }
+
+        const live = state.liveUsage;
+        const speed = live && live.tokensPerSecond ? live.tokensPerSecond : 0;
+        const skills = (state.skills || []).filter(function (skill) { return skill.enabled; }).length;
+        const tools = (state.session && state.session.toolsEnabled) || 0;
+        const base = skills + ' 个技能 · ' + tools + ' 个工具可用';
+
+        hints.textContent = base + (speed > 0 ? ' · ' + speed.toFixed(1) + ' tok/s' : '');
     }
 
     // ==================================================================
@@ -501,9 +862,14 @@
     document.getElementById('permissionAllow').addEventListener('click', function () { resolvePermission('allow'); });
     document.getElementById('permissionUpgrade').addEventListener('click', function () { resolvePermission('upgrade'); });
 
+    dom.questionSubmit.addEventListener('click', submitQuestion);
+    dom.questionDecline.addEventListener('click', declineQuestion);
+    dom.planApprove.addEventListener('click', function () { resolvePlan(true); });
+    dom.planReject.addEventListener('click', function () { resolvePlan(false); });
+
     document.addEventListener('keydown', function (event) {
         if (event.ctrlKey && !event.shiftKey && !event.altKey) {
-            const map = { '1': 'chat', '2': 'workspace', '3': 'skills', '4': 'logs', '5': 'settings', '6': 'files' };
+            const map = { '1': 'chat', '2': 'workspace', '3': 'skills', '4': 'logs', '5': 'settings', '6': 'files', '7': 'tools' };
 
             if (map[event.key]) {
                 event.preventDefault();
@@ -581,6 +947,13 @@
     bridge.on('permission.closed', function (payload) { handleEvent('permission.closed', payload); });
     bridge.on('app.status', function (payload) { handleEvent('app.status', payload); });
     bridge.on('workspace.changed', function (payload) { handleEvent('workspace.changed', payload); });
+    bridge.on('llm.usage', function (payload) { handleEvent('llm.usage', payload); });
+    bridge.on('question.request', function (payload) { handleEvent('question.request', payload); });
+    bridge.on('question.closed', function (payload) { handleEvent('question.closed', payload); });
+    bridge.on('plan.request', function (payload) { handleEvent('plan.request', payload); });
+    bridge.on('plan.closed', function (payload) { handleEvent('plan.closed', payload); });
+    bridge.on('plan.update', function (payload) { handleEvent('plan.update', payload); });
+    bridge.on('todo.update', function (payload) { handleEvent('todo.update', payload); });
 
     // 页面可见时轻量校准一次状态（例如宿主在后台写入了新的日志）
     document.addEventListener('visibilitychange', function () {
@@ -599,12 +972,15 @@
         fail: fail,
         toast: toast,
         render: render,
+        renderChrome: renderChrome,
         renderSidebar: renderSidebar,
         refresh: refresh,
         applySnapshot: applySnapshot,
         reloadTranscript: reloadTranscript,
         chooseWorkspace: chooseWorkspace,
-        switchView: switchView
+        switchView: switchView,
+        modeLabel: modeLabel,
+        modeDescription: modeDescription
     };
 
     window.harnessFocusInput = focusInput;

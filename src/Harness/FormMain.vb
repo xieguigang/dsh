@@ -137,8 +137,9 @@ Public Class FormMain
 
         Call AppCommands.Register(router, context, bridge, resource)
         Call SessionCommands.Register(router, context, bridge)
-        Call SkillCommands.Register(router, context, bridge)
-        Call LogCommands.Register(router, context)
+            Call SkillCommands.Register(router, context, bridge)
+            Call ToolCommands.Register(router, context, bridge)
+            Call LogCommands.Register(router, context)
         Call WorkspaceCommands.Register(router, context)
 
         ' 恢复上次工作区同样是纯文件 IO：扫会话目录、读 state.json、准备 AgentSession

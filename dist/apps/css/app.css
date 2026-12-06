@@ -1655,3 +1655,318 @@ dl.kv dd { margin: 0; word-break: break-all; }
     max-width: 620px;
     font-size: var(--font-size-sm);
 }
+
+/* ==========================================================================
+   工具浏览器 / 工作模式 / 待办清单 / 用量抽屉（2026 新增）
+   ========================================================================== */
+
+.view-pad {
+    padding: 16px 18px 28px;
+    max-width: 980px;
+}
+
+.view-pad > .section-title {
+    margin-top: 18px;
+}
+
+.view-pad > .section-title:first-child {
+    margin-top: 0;
+}
+
+/* ── 侧边栏分组标题 ─────────────────────────────────────────────────── */
+
+.group-caption {
+    margin: 10px 4px 4px;
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--fg-faint);
+    text-transform: uppercase;
+}
+
+.group-caption:first-child {
+    margin-top: 2px;
+}
+
+/* ── 工具详情 ───────────────────────────────────────────────────────── */
+
+.detail-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+}
+
+.detail-header .section-title {
+    margin-bottom: 8px;
+}
+
+.tool-summary {
+    margin: 12px 0 6px;
+    font-size: var(--font-size);
+    line-height: 1.7;
+    color: var(--fg);
+    white-space: pre-wrap;
+}
+
+.tool-detail .switch {
+    flex: 0 0 auto;
+}
+
+/* ── 工作模式分段开关 ───────────────────────────────────────────────── */
+
+.composer-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.mode-switch {
+    display: inline-flex;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    overflow: hidden;
+    flex: 0 0 auto;
+}
+
+.mode-option {
+    height: 22px;
+    padding: 0 9px;
+    font-size: var(--font-size-xs);
+    color: var(--fg-muted);
+    background: var(--bg-subtle);
+    border: none;
+    border-right: 1px solid var(--border);
+    cursor: pointer;
+    transition: background var(--transition), color var(--transition);
+    white-space: nowrap;
+}
+
+.mode-option:last-child {
+    border-right: none;
+}
+
+.mode-option:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+}
+
+.mode-option.active {
+    background: var(--accent);
+    color: var(--fg-inverse);
+}
+
+.composer-speed {
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+}
+
+/* ── 待办清单面板 ───────────────────────────────────────────────────── */
+
+.todo-panel {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-subtle);
+    margin: 0 0 8px;
+    max-height: 190px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.todo-panel-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    background: #fff;
+}
+
+.todo-panel-title {
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+}
+
+.todo-progress {
+    margin-left: auto;
+    font-size: var(--font-size-xs);
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.todo-list {
+    overflow: auto;
+    padding: 4px 0;
+}
+
+.todo-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 3px 10px;
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+}
+
+.todo-mark {
+    width: 12px;
+    flex: 0 0 auto;
+    text-align: center;
+    color: var(--fg-faint);
+    font-family: var(--font-mono);
+}
+
+.todo-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.todo-status {
+    flex: 0 0 auto;
+    font-size: var(--font-size-xs);
+    color: var(--fg-faint);
+}
+
+.todo-item.status-in_progress .todo-mark,
+.todo-item.status-in_progress .todo-status {
+    color: var(--accent);
+}
+
+.todo-item.status-in_progress .todo-title {
+    font-weight: 600;
+}
+
+.todo-item.status-completed .todo-mark,
+.todo-item.status-completed .todo-status {
+    color: var(--ok);
+}
+
+.todo-item.status-completed .todo-title {
+    color: var(--fg-faint);
+    text-decoration: line-through;
+}
+
+/* ── 计划确认 / 提问模态 ─────────────────────────────────────────────── */
+
+.modal.modal-wide {
+    width: min(760px, 92vw);
+}
+
+.plan-preview {
+    max-height: 42vh;
+    overflow: auto;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-code);
+    margin-bottom: 10px;
+}
+
+.plan-todo-preview {
+    max-height: 150px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 10px;
+    background: var(--bg-subtle);
+}
+
+#planFeedback {
+    width: 100%;
+    margin-top: 6px;
+}
+
+.question-item {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: #fff;
+}
+
+.question-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.question-text {
+    font-size: var(--font-size);
+    line-height: 1.6;
+}
+
+.question-options {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.question-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    transition: background var(--transition);
+}
+
+.question-option:hover {
+    background: var(--bg-hover);
+}
+
+.question-option input {
+    margin-top: 3px;
+    accent-color: var(--accent);
+}
+
+.question-option-main {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+
+.question-option-label {
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+}
+
+.question-option-desc {
+    font-size: var(--font-size-xs);
+    color: var(--fg-muted);
+    line-height: 1.5;
+}
+
+.question-input {
+    width: 100%;
+}
+
+/* ── 用量抽屉 ───────────────────────────────────────────────────────── */
+
+.drawer.usage-drawer {
+    width: min(680px, 72vw);
+}
+
+.drawer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.usage-drawer .stat-grid {
+    margin-bottom: 6px;
+}
+
+.usage-drawer .table-wrap {
+    margin-top: 6px;
+}

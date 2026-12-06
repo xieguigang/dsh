@@ -1,9 +1,11 @@
+Option Infer On
 Imports System.IO
 Imports System.Text.Json.Nodes
 Imports System.Threading
 Imports Harness
 Imports Harness.Logging
 Imports Ollama
+Imports Ollama.JSON.FunctionCall
 
 ''' <summary>
 ''' 一个会话的运行时：把「LLM 客户端 + 沙盒 + 技能 + 上下文记忆 + 两份日志」装配在一起。
@@ -32,17 +34,26 @@ Public Class AgentSession
     ReadOnly _configFile As String
     ReadOnly _push As Action(Of String, Object)
     ReadOnly _broker As PermissionBroker
+    ReadOnly _settings As ToolSettings
+    ReadOnly _questions As QuestionBroker
+    ReadOnly _planBroker As PlanBroker
+    ReadOnly _usage As New UsageTracker()
 
     Dim _security As SecurityPolicy
+    Dim _mode As WorkMode
     Dim _client As LLMClient
     Dim _sandbox As Sandbox
     Dim _memory As MemoryPersistsStorage
     Dim _tools As SkillToolHost
+    Dim _planTools As PlanTools
+    Dim _plan As PlanState
     Dim _cts As CancellationTokenSource
     Dim _busy As Boolean
     Dim _pendingPolicy As SecurityPolicy?
+    Dim _pendingMode As WorkMode?
     Dim _buildError As String
     Dim _lastError As String
+    Dim _usageTimer As System.Threading.Timer
 
     Public Sub New(store As SessionStore,
                    meta As SessionMeta,
@@ -51,7 +62,10 @@ Public Class AgentSession
                    configFile As String,
                    catalog As SkillCatalog,
                    push As Action(Of String, Object),
-                   broker As PermissionBroker)
+                   broker As PermissionBroker,
+                   Optional settings As ToolSettings = Nothing,
+                   Optional questions As QuestionBroker = Nothing,
+                   Optional planBroker As PlanBroker = Nothing)
 
         If store Is Nothing Then Throw New ArgumentNullException(NameOf(store))
         If meta Is Nothing Then Throw New ArgumentNullException(NameOf(meta))
@@ -67,6 +81,18 @@ Public Class AgentSession
         _config = If(config, New LLMConfig())
         _configFile = configFile
         _security = security
+
+        ' 工作台之外（例如无头自检）构造会话时，这些协作对象缺省按最保守的方式补齐：
+        ' 工具设置用默认禁用名单，提问 / 计划请求一律按「无人应答」处理。
+        _settings = If(settings, New ToolSettings(store.Workspace))
+        _questions = If(questions, New QuestionBroker(push, Function() False))
+        _planBroker = If(planBroker, New PlanBroker(push, Function() False))
+
+        _mode = WorkModes.Parse(meta.Mode)
+        _meta.Mode = WorkModes.ToText(_mode)
+
+        _plan = If(PlanState.Load(store.PlanFile(meta.Id)), New PlanState())
+        _planTools = New PlanTools(_planBroker, _plan, store.PlanFile(meta.Id), push, meta.Id)
     End Sub
 
     ' ========================================================================
@@ -96,6 +122,44 @@ Public Class AgentSession
             Return _security
         End Get
     End Property
+
+    ''' <summary>当前工作模式（标准 / 计划 / 问答）。</summary>
+    Public ReadOnly Property Mode As WorkMode
+        Get
+            Return _mode
+        End Get
+    End Property
+
+    ''' <summary>当前实际生效的沙盒档位：问答模式一律降为只读。</summary>
+    Public ReadOnly Property EffectiveSecurity As SecurityPolicy
+        Get
+            Return EffectivePolicy(_mode)
+        End Get
+    End Property
+
+    ''' <summary>计划模式的计划与待办清单（其它模式下也可能是上一次的内容）。</summary>
+    Public ReadOnly Property Plan As PlanState
+        Get
+            Return _plan
+        End Get
+    End Property
+
+    ''' <summary>本会话的 token 用量统计。</summary>
+    Public ReadOnly Property Usage As UsageTracker
+        Get
+            Return _usage
+        End Get
+    End Property
+
+    ''' <summary>当前模式下真正注册给模型的工具名（排序后）。</summary>
+    Public Function EffectiveToolNames() As String()
+        Dim enabled As HashSet(Of String) = _settings.EffectiveEnabled(_mode)
+        Dim names As List(Of String) = enabled.ToList()
+
+        Call names.Sort(StringComparer.OrdinalIgnoreCase)
+
+        Return names.ToArray()
+    End Function
 
     Public ReadOnly Property IsBusy As Boolean
         Get
@@ -160,10 +224,17 @@ Public Class AgentSession
             llm.temperature = Temperature
             llm.max_context_tokens = MaxContextTokens
 
-            ' 技能清单一并写进系统提示词：模型通常第一轮就能挑中正确的技能，省一次 list_skills 往返
-            llm.system_message = SystemPromptBuilder.Build(_store.Workspace, _security, _catalog.EnabledMetadata())
+            Dim effective As SecurityPolicy = EffectivePolicy(_mode)
+            Dim enabled As HashSet(Of String) = _settings.EffectiveEnabled(_mode)
+            Dim promptTools As List(Of String) = enabled.ToList()
 
-            box = New Sandbox(_store.Workspace, _security)
+            Call promptTools.Sort(StringComparer.OrdinalIgnoreCase)
+
+            ' 系统提示词按模式与启用工具生成：模型必须看到与请求里完全一致的能力清单
+            llm.system_message = SystemPromptBuilder.Build(
+                _store.Workspace, effective, _catalog.EnabledMetadata(), _mode, promptTools)
+
+            box = New Sandbox(_store.Workspace, effective)
             box.ToolLogEnabled = True
 
             Dim runId As String = box.ToolLog.SessionId
@@ -188,7 +259,30 @@ Public Class AgentSession
             Dim tools As New SkillToolHost(box, _catalog, _push)
             Call tools.RegisterTo(llm)
 
+            ' 沙盒工具按工作区设置注册。create_skill 由技能宿主提供（带日志、事件与技能重扫），
+            ' 这里必须剔除，否则同名 schema 会出现两次、函数注册表被覆盖。
+            Dim sandboxNames As List(Of String) =
+                enabled.Where(Function(name) Not String.Equals(name, "create_skill", StringComparison.OrdinalIgnoreCase)).ToList()
+
+            Call box.RegisterTo(llm, sandboxNames)
+
+            ' 计划工具只在计划模式出现
+            If _mode = WorkMode.Plan Then
+                For Each model As FunctionModel In PlanTools.Models()
+                    Call tools.RegisterWorkbenchTool(llm, model, PlanBackend(model.name))
+                Next
+            End If
+
+            ' 未注册 / 被禁用的工具给模型一条可读的解释，而不是引擎默认的 "not registered"
+            Dim modeName As String = WorkModes.ToText(_mode)
+
+            llm.tool_invoke = Function([call] As FunctionCall) As String
+                                  Return $"error: the tool '{[call].name}' is disabled in this workspace or unavailable in '{modeName}' mode. " &
+                                         "Open the Tools panel of the workbench to enable it, or continue without it."
+                              End Function
+
             AddHandler box.RequestPermission, AddressOf OnPermission
+            AddHandler box.AskUser, AddressOf OnAskUser
 
             Call llm.HookResponseStream(
                 Sub(text As String) PushDelta("output", text),
@@ -249,16 +343,24 @@ Public Class AgentSession
     End Sub
 
     ''' <summary>
-    ''' 重建运行时（切换沙盒档位 / 模型 / 工作区后调用）。
+    ''' 重建运行时（切换沙盒档位 / 工作模式 / 工具启用集合后调用）。
     ''' 重建前落盘、重建后重新加载，因此对话上下文不会丢。
     ''' </summary>
     ''' <param name="security">新的沙盒档位；留空表示保持当前档位。</param>
-    Public Sub Rebuild(Optional security As SecurityPolicy? = Nothing)
+    ''' <param name="mode">新的工作模式；留空表示保持当前模式。</param>
+    Public Sub Rebuild(Optional security As SecurityPolicy? = Nothing, Optional mode As WorkMode? = Nothing)
         Dim target As SecurityPolicy = If(security.HasValue, security.Value, _security)
+        Dim targetMode As WorkMode = If(mode.HasValue, mode.Value, _mode)
 
         If _busy Then
-            ' 正在生成时不能拆掉运行时：记下目标档位，本轮结束后自动重建
-            _pendingPolicy = target
+            ' 正在生成时不能拆掉运行时：记下目标，本轮结束后自动重建
+            If security.HasValue Then
+                _pendingPolicy = target
+            End If
+            If mode.HasValue Then
+                _pendingMode = targetMode
+            End If
+
             Return
         End If
 
@@ -273,7 +375,9 @@ Public Class AgentSession
         Call CloseRuntime()
 
         _security = target
+        _mode = targetMode
         _meta.Security = target.ToString()
+        _meta.Mode = WorkModes.ToText(targetMode)
         Call _store.SaveMeta(_meta)
 
         Call Build()
@@ -282,9 +386,31 @@ Public Class AgentSession
             .reason = "session.rebuild",
             .sessionId = _meta.Id,
             .security = target.ToString(),
+            .mode = WorkModes.ToText(targetMode),
             .buildError = _buildError
         })
     End Sub
+
+    ''' <summary>切换工作模式；生成中调用会排队到本轮结束。</summary>
+    ''' <returns>True 表示已立即重建；False 表示已排队。</returns>
+    Public Function SetMode(mode As WorkMode) As Boolean
+        _meta.Mode = WorkModes.ToText(mode)
+
+        If _busy Then
+            _pendingMode = mode
+            Call _push(BridgeProtocol.EventStatus, New With {
+                .reason = "session.mode.pending",
+                .sessionId = _meta.Id,
+                .mode = WorkModes.ToText(mode)
+            })
+
+            Return False
+        End If
+
+        Call Rebuild(mode:=mode)
+
+        Return True
+    End Function
 
     ''' <summary>切换沙盒档位。生成中调用会排队到本轮结束。</summary>
     ''' <returns>True 表示已立即重建；False 表示已排队。</returns>
@@ -306,9 +432,25 @@ Public Class AgentSession
     End Function
 
     Private Sub CloseRuntime()
+        Call StopUsageTimer()
+
+        ' 释放所有阻塞在工具线程上的等待，避免重建时卡住一轮生成
+        Try
+            Call _questions.DeclineAll("the session runtime is being rebuilt")
+        Catch
+        End Try
+        Try
+            Call _planBroker.DenyAll("the session runtime is being rebuilt")
+        Catch
+        End Try
+
         If _sandbox IsNot Nothing Then
             Try
                 RemoveHandler _sandbox.RequestPermission, AddressOf OnPermission
+            Catch
+            End Try
+            Try
+                RemoveHandler _sandbox.AskUser, AddressOf OnAskUser
             Catch
             End Try
             Try
@@ -377,7 +519,9 @@ Public Class AgentSession
 
         Dim client As LLMClient = _client
 
+        Call _usage.BeginTurn(client)
         Call PushState("begin", Nothing)
+        Call StartUsageTimer()
 
         Return Task.Run(
             Async Function() As Task
@@ -409,6 +553,16 @@ Public Class AgentSession
             Catch
             End Try
         End If
+
+        ' 停止生成时不能留下阻塞在工具线程上的提问 / 计划确认
+        Try
+            Call _questions.DeclineAll("the user stopped the turn")
+        Catch
+        End Try
+        Try
+            Call _planBroker.DenyAll("the user stopped the turn")
+        Catch
+        End Try
     End Sub
 
     ''' <summary>清空上下文（消息与长期归档都不删，只清活跃窗口）。</summary>
@@ -459,9 +613,109 @@ Public Class AgentSession
         End If
     End Sub
 
+    ''' <summary>
+    ''' 模型通过 <c>ask_user_question</c> 提问：转成页面问答并阻塞到用户作答。
+    ''' 页面未就绪 / 超时 / 用户停止生成时 <see cref="QuestionBroker"/> 会自行 Decline。
+    ''' </summary>
+    Private Sub OnAskUser(sender As Object, e As Harness.Tools.QuestionEventArg)
+        If e Is Nothing Then
+            Return
+        End If
+
+        Call _questions.Ask(e)
+    End Sub
+
+    ''' <summary>问答模式强制只读，其余模式沿用用户选择的沙盒档位。</summary>
+    Private Function EffectivePolicy(mode As WorkMode) As SecurityPolicy
+        If mode = WorkMode.Ask Then
+            Return SecurityPolicy.[Readonly]
+        End If
+
+        Return _security
+    End Function
+
+    Private Function PlanBackend(name As String) As Func(Of FunctionCall, String)
+        Select Case If(name, "").Trim().ToLowerInvariant()
+            Case "submit_plan"
+                Return Function([call] As FunctionCall) _planTools.SubmitPlan([call])
+            Case "update_todos"
+                Return Function([call] As FunctionCall) _planTools.UpdateTodos([call])
+            Case Else
+                Return Function([call] As FunctionCall) $"error: the workbench tool '{name}' is not implemented"
+        End Select
+    End Function
+
+    ' ========================================================================
+    ' live usage
+    ' ========================================================================
+
+    Private Sub StartUsageTimer()
+        Call StopUsageTimer()
+
+        _usageTimer = New System.Threading.Timer(AddressOf OnUsageTick, Nothing, 600, 600)
+    End Sub
+
+    Private Sub StopUsageTimer()
+        Dim timer As System.Threading.Timer = _usageTimer
+
+        _usageTimer = Nothing
+
+        If timer IsNot Nothing Then
+            Try
+                Call timer.Dispose()
+            Catch
+            End Try
+        End If
+    End Sub
+
+    Private Sub OnUsageTick(state As Object)
+        Try
+            If Not _busy Then
+                Return
+            End If
+
+            Dim client As LLMClient = _client
+
+            If client Is Nothing Then
+                Return
+            End If
+
+            Dim live As JsonObject = _usage.Tick(client)
+
+            If live Is Nothing Then
+                Return
+            End If
+
+            live("sessionId") = JsonValue.Create(_meta.Id)
+
+            Call _push(BridgeProtocol.EventLlmUsage, live)
+        Catch ex As Exception
+            ' 实时统计失败绝不能影响生成
+        End Try
+    End Sub
+
+    Private Sub PushUsageSnapshot(node As JsonObject)
+        If node Is Nothing Then
+            Return
+        End If
+
+        Try
+            node("sessionId") = JsonValue.Create(_meta.Id)
+
+            Call _push(BridgeProtocol.EventLlmUsage, node)
+        Catch
+        End Try
+    End Sub
+
     Private Sub PushDelta(kind As String, text As String)
         If String.IsNullOrEmpty(text) Then
             Return
+        End If
+
+        If String.Equals(kind, "think", StringComparison.OrdinalIgnoreCase) Then
+            Call _usage.AddThink(text)
+        Else
+            Call _usage.AddOutput(text)
         End If
 
         Call _push(BridgeProtocol.EventLlmDelta, New With {
@@ -508,16 +762,23 @@ Public Class AgentSession
             _cts = Nothing
         End If
 
+        ' 先停掉实时统计，再落一份精确的本轮用量
+        Call StopUsageTimer()
+        Call PushUsageSnapshot(_usage.Finish(_client, failure))
+
         Call PushState(If(String.IsNullOrEmpty(failure), "end", "error"), failure)
 
         ' 先让页面解除 busy，再做产物扫描：扫描慢一点也不会拖住下一轮输入
         Call RecordArtifacts(before)
 
-        If _pendingPolicy.HasValue Then
-            Dim queued As SecurityPolicy = _pendingPolicy.Value
-            _pendingPolicy = Nothing
+        Dim queuedPolicy As SecurityPolicy? = _pendingPolicy
+        Dim queuedMode As WorkMode? = _pendingMode
 
-            Call Rebuild(queued)
+        _pendingPolicy = Nothing
+        _pendingMode = Nothing
+
+        If queuedPolicy.HasValue OrElse queuedMode.HasValue Then
+            Call Rebuild(queuedPolicy, queuedMode)
         End If
     End Sub
 
@@ -588,6 +849,9 @@ Public Class AgentSession
             "title", _meta.Title,
             "workspace", _store.Workspace,
             "security", _security.ToString(),
+            "mode", WorkModes.ToText(_mode),
+            "modeLabel", WorkModes.Label(_mode),
+            "effectiveSecurity", EffectivePolicy(_mode).ToString(),
             "busy", _busy,
             "model", If(_config.model, ""),
             "provider", If(_config.provider, ""),
@@ -595,6 +859,19 @@ Public Class AgentSession
             "temperature", Temperature,
             "buildError", _buildError,
             "lastError", _lastError)
+
+        Dim effectiveNames As String() = EffectiveToolNames()
+        Dim toolList As New JsonArray()
+
+        For Each name As String In effectiveNames
+            Call toolList.Add(JsonValue.Create(name))
+        Next
+
+        Call o.Add("toolsEnabled", JsonValue.Create(effectiveNames.Length))
+        Call o.Add("toolsTotal", JsonValue.Create(ToolCatalog.All().Count))
+        Call o.Add("tools", toolList)
+        Call o.Add("plan", _plan.ToJson())
+        Call o.Add("usage", _usage.Summary(client))
 
         If client Is Nothing Then
             Call o.Add("messageCount", JsonValue.Create(_meta.MessageCount))
@@ -623,6 +900,18 @@ Public Class AgentSession
         Call o.Add("runs", runs)
 
         Return o
+    End Function
+
+    ''' <summary>逐请求的 token 用量明细（最近 <paramref name="max"/> 条）。</summary>
+    Public Function UsageHistory(Optional max As Integer = 50) As JsonArray
+        Return UsageTracker.History(_client, max)
+    End Function
+
+    ''' <summary>清零本会话的累计用量统计（不影响对话上下文）。</summary>
+    Public Function ResetUsage() As Boolean
+        _usage.Reset(_client)
+
+        Return True
     End Function
 
     ''' <summary>

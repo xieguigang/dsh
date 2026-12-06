@@ -1,3 +1,4 @@
+Option Infer On
 Imports System.IO
 Imports System.Runtime.ExceptionServices
 Imports System.Text
@@ -86,7 +87,7 @@ Public Class SkillToolHost
     ' tool schemas
     ' ========================================================================
 
-    Private Shared Function ListSkillsModel() As FunctionModel
+    Public Shared Function ListSkillsModel() As FunctionModel
         Return New FunctionModel(
             "list_skills",
             "List every installed and enabled skill of this workbench. " &
@@ -94,7 +95,7 @@ Public Class SkillToolHost
             "Returns a json array of { name, description, version, tags }.")
     End Function
 
-    Private Shared Function LoadSkillModel() As FunctionModel
+    Public Shared Function LoadSkillModel() As FunctionModel
         Dim skillName As New ParameterProperties("skill_name", "The exact skill name as returned by list_skills.", TypeCode.String)
 
         Dim model As New FunctionModel(
@@ -109,7 +110,7 @@ Public Class SkillToolHost
         Return model
     End Function
 
-    Private Shared Function ReadSkillFileModel() As FunctionModel
+    Public Shared Function ReadSkillFileModel() As FunctionModel
         Dim skillName As New ParameterProperties("skill_name", "The skill that references the file.", TypeCode.String)
         Dim relativePath As New ParameterProperties("relative_path",
             "The path exactly as written in the skill, e.g. 'references/spec.md' or 'scripts/run.py'.",
@@ -126,7 +127,7 @@ Public Class SkillToolHost
         Return model
     End Function
 
-    Private Shared Function ExecuteScriptModel() As FunctionModel
+    Public Shared Function ExecuteScriptModel() As FunctionModel
         Dim skillName As New ParameterProperties("skill_name", "The skill whose script should run.", TypeCode.String)
         Dim scriptName As New ParameterProperties("script_name",
             "The script path inside the skill folder, e.g. 'scripts/extract_text.py'.",
@@ -152,7 +153,7 @@ Public Class SkillToolHost
         Return model
     End Function
 
-    Private Shared Function CreateSkillModel() As FunctionModel
+    Public Shared Function CreateSkillModel() As FunctionModel
         Dim skillName As New ParameterProperties("skill_name",
             "The front matter name and the folder name: lower case ascii letters, digits, '-' and '.' only, e.g. 'weekly-csv-report'. It must not end with '-shared'.",
             TypeCode.String)
@@ -207,6 +208,22 @@ Public Class SkillToolHost
         Return model
     End Function
 
+    ''' <summary>
+    ''' 工作台向模型注册的**全部**技能工具 schema。
+    ''' 
+    ''' 与 <see cref="RegisterTo"/> 使用同一批工厂函数，因此工具浏览器展示的说明
+    ''' 与真正发给模型的 schema 不可能出现偏差。
+    ''' </summary>
+    Public Shared Function Models() As FunctionModel()
+        Return New FunctionModel() {
+            ListSkillsModel(),
+            LoadSkillModel(),
+            ReadSkillFileModel(),
+            ExecuteScriptModel(),
+            CreateSkillModel()
+        }
+    End Function
+
     ' ========================================================================
     ' registration
     ' ========================================================================
@@ -218,6 +235,35 @@ Public Class SkillToolHost
         Dim logged As Func(Of FunctionCall, String) = _sandbox.ToolLog.Wrap(
             model,
             Harness.Logging.ToolLogText.SourceSkill,
+            backend,
+            originalName:=name)
+
+        Dim watched As Func(Of FunctionCall, String) = Watch(name, logged)
+
+        Call client.AddFunction(model, watched)
+    End Sub
+
+    ''' <summary>
+    ''' 注册一个「工作台自带」的工具（例如计划模式的两个工具）。
+    ''' 
+    ''' 与技能工具走完全相同的两层包装（写入工具日志 + 向页面推送 <c>tool.call</c>），
+    ''' 只是日志来源标成 <c>workbench</c>，便于在工具调用历史里区分。
+    ''' </summary>
+    Public Sub RegisterWorkbenchTool(client As LLMClient,
+                                     model As FunctionModel,
+                                     backend As Func(Of FunctionCall, String))
+        If client Is Nothing Then
+            Throw New ArgumentNullException(NameOf(client))
+        End If
+        If model Is Nothing Then
+            Throw New ArgumentNullException(NameOf(model))
+        End If
+
+        Dim name As String = model.name
+
+        Dim logged As Func(Of FunctionCall, String) = _sandbox.ToolLog.Wrap(
+            model,
+            "workbench",
             backend,
             originalName:=name)
 

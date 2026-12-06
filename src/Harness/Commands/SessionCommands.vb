@@ -178,6 +178,146 @@ Public Module SessionCommands
                 Return BridgeProtocol.OkNode(context.Current.Stats())
             End Function)
 
+        ' ---------------------------------------------------------------- mode
+        Call router.Register("session.mode",
+            Function(args As JsonObject) As String
+                If context.Current Is Nothing Then
+                    Return BridgeProtocol.Fail("open a workspace first")
+                End If
+
+                Dim text As String = BridgeProtocol.Str(args, "mode")
+
+                If String.IsNullOrWhiteSpace(text) Then
+                    Return BridgeProtocol.Fail("'mode' is required (Standard / Plan / Ask)")
+                End If
+
+                Dim mode As WorkMode
+
+                If Not [Enum].TryParse(text.Trim(), True, mode) Then
+                    Return BridgeProtocol.Fail($"unknown mode '{text}'; use Standard, Plan or Ask")
+                End If
+
+                Dim applied As Boolean = context.Current.SetMode(mode)
+
+                Call NotifyChanged(bridge, context, "session.mode")
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J(
+                    "mode", WorkModes.ToText(mode),
+                    "modeLabel", WorkModes.Label(mode),
+                    "description", WorkModes.Describe(mode),
+                    "applied", applied,
+                    "stats", context.Current.Stats()))
+            End Function)
+
+        ' ---------------------------------------------------------------- plan
+        Call router.Register("session.plan",
+            Function(args As JsonObject) As String
+                If context.Current Is Nothing Then
+                    Return BridgeProtocol.Ok(New JsonObject())
+                End If
+
+                Return BridgeProtocol.OkNode(context.Current.Plan.ToJson())
+            End Function)
+
+        Call router.Register("plan.pending",
+            Function(args As JsonObject) As String
+                Dim items As New JsonArray()
+
+                For Each item In context.PlanBroker.Pending()
+                    Call items.Add(BridgeProtocol.J(
+                        "id", item.id,
+                        "sessionId", item.sessionId,
+                        "plan", item.plan,
+                        "todos", item.todos,
+                        "expiresAt", item.expiresAt,
+                        "timeoutMs", item.timeoutMs))
+                Next
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J("pending", items))
+            End Function)
+
+        Call router.Register("plan.resolve",
+            Function(args As JsonObject) As String
+                Dim id As String = BridgeProtocol.Str(args, "id")
+
+                If String.IsNullOrEmpty(id) Then
+                    Return BridgeProtocol.Fail("'id' is required")
+                End If
+
+                Dim decision As String = BridgeProtocol.Str(args, "decision", "reject")
+                Dim feedback As String = BridgeProtocol.Str(args, "feedback")
+
+                Dim applied As Boolean = context.PlanBroker.Resolve(id, decision, feedback)
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J(
+                    "applied", applied,
+                    "id", id,
+                    "decision", decision))
+            End Function)
+
+        ' ---------------------------------------------------------------- question
+        Call router.Register("question.pending",
+            Function(args As JsonObject) As String
+                Dim items As New JsonArray()
+
+                For Each item In context.Questions.Pending()
+                    Call items.Add(BridgeProtocol.J(
+                        "id", item.id,
+                        "questions", item.questions,
+                        "expiresAt", item.expiresAt,
+                        "timeoutMs", item.timeoutMs))
+                Next
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J("pending", items))
+            End Function)
+
+        Call router.Register("question.resolve",
+            Function(args As JsonObject) As String
+                Dim id As String = BridgeProtocol.Str(args, "id")
+
+                If String.IsNullOrEmpty(id) Then
+                    Return BridgeProtocol.Fail("'id' is required")
+                End If
+
+                Dim applied As Boolean = context.Questions.Resolve(id, ReadAnswers(args))
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J(
+                    "applied", applied,
+                    "id", id))
+            End Function)
+
+        ' ---------------------------------------------------------------- usage
+        Call router.Register("session.usage",
+            Function(args As JsonObject) As String
+                If context.Current Is Nothing Then
+                    Return BridgeProtocol.Ok(BridgeProtocol.J(
+                        "history", New JsonArray(),
+                        "stats", New JsonObject()))
+                End If
+
+                Dim max As Integer = BridgeProtocol.Int(args, "max", 50)
+                Dim stats As JsonObject = context.Current.Stats()
+                Dim summary As JsonNode = Nothing
+
+                If stats.TryGetPropertyValue("usage", summary) AndAlso summary Is Nothing Then
+                    summary = New JsonObject()
+                End If
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J(
+                    "history", context.Current.UsageHistory(max),
+                    "usage", summary,
+                    "stats", stats))
+            End Function)
+
+        Call router.Register("session.usage.reset",
+            Function(args As JsonObject) As String
+                If context.Current Is Nothing Then
+                    Return BridgeProtocol.Fail("open a workspace first")
+                End If
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J("reset", context.Current.ResetUsage()))
+            End Function)
+
         ' ---------------------------------------------------------------- permission
         Call router.Register("permission.resolve",
             Function(args As JsonObject) As String
@@ -212,6 +352,36 @@ Public Module SessionCommands
             End Function)
 
     End Sub
+
+    ''' <summary>把页面提交的 <c>{ 问题 id: 答案 }</c> 解析成答案字典。</summary>
+    Private Function ReadAnswers(args As JsonObject) As Dictionary(Of String, String)
+        Dim result As New Dictionary(Of String, String)(StringComparer.Ordinal)
+        Dim node As JsonNode = Nothing
+
+        If args Is Nothing OrElse Not args.TryGetPropertyValue("answers", node) OrElse node Is Nothing Then
+            Return result
+        End If
+
+        Dim answers As JsonObject = TryCast(node, JsonObject)
+
+        If answers Is Nothing Then
+            Return result
+        End If
+
+        For Each pair In answers
+            If pair.Value Is Nothing Then
+                Continue For
+            End If
+
+            Dim text As String
+
+            If pair.Value.AsValue().TryGetValue(text) Then
+                result(pair.Key) = If(text, "")
+            End If
+        Next
+
+        Return result
+    End Function
 
     ''' <summary>状态变化后推一条事件，让页面刷新侧边栏与状态栏。</summary>
     Friend Sub NotifyChanged(bridge As WebBridge, context As WorkbenchContext, reason As String)

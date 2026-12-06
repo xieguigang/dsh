@@ -16,15 +16,17 @@
     <Project Path="../../GCModeller/src/runtime/sciBASIC#/mime/text%yaml/text.yaml.vbproj">
       <Platform Solution="*|x64" Project="x64" />
     </Project>
+  </Folder>
+  <Folder Name="/galaxy/">
+    <Project Path="../../galaxy/src/WebViewHelper/WebViewHelper.shproj" Id="ceb7782e-585a-48f5-95b9-4c01cead6b0c" />
+  </Folder>
+  <Folder Name="/harness/">
     <Project Path="../../LLMs/src/Harness/Harness.vbproj">
       <Platform Solution="*|x64" Project="x64" />
     </Project>
     <Project Path="../../LLMs/src/Ollama/Ollama.vbproj">
       <Platform Solution="*|x64" Project="x64" />
     </Project>
-  </Folder>
-  <Folder Name="/galaxy/">
-    <Project Path="../../galaxy/src/WebViewHelper/WebViewHelper.shproj" Id="ceb7782e-585a-48f5-95b9-4c01cead6b0c" />
   </Folder>
   <Project Path="Harness/HarnessDev.vbproj">
     <Platform Solution="*|x64" Project="x64" />

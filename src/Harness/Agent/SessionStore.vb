@@ -34,6 +34,13 @@ Public Class SessionMeta
     <JsonPropertyName("security")>
     Public Property Security As String
 
+    ''' <summary>
+    ''' 会话的工作模式：<c>Standard</c> / <c>Plan</c> / <c>Ask</c>。
+    ''' 空值按 <c>Standard</c> 处理（兼容旧会话文件）。
+    ''' </summary>
+    <JsonPropertyName("mode")>
+    Public Property Mode As String
+
     <JsonPropertyName("messageCount")>
     Public Property MessageCount As Integer
 
@@ -123,6 +130,11 @@ Public Class SessionStore
     ''' </summary>
     Public Function ArtifactsFile(id As String) As String
         Return IO.Path.Combine(GetFolder(id), "artifacts.json")
+    End Function
+
+    ''' <summary>指定会话的计划与待办清单（计划模式）。</summary>
+    Public Function PlanFile(id As String) As String
+        Return IO.Path.Combine(GetFolder(id), "plan.json")
     End Function
 
     ''' <summary>列出全部会话，按更新时间倒序。</summary>
