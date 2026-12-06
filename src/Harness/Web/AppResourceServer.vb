@@ -52,18 +52,32 @@ Public Class AppResourceServer
     ReadOnly _root As String
     ReadOnly _filter As String = $"*://{VirtualHost}/*"
 
+    ''' <summary>
+    ''' 当前工作区根目录的取值委托。工作区会随用户切换而变化，且
+    ''' <see cref="AppResourceServer"/> 在工作区恢复之前就已创建，所以这里必须每次现取。
+    ''' </summary>
+    ReadOnly _workspace As Func(Of String)
+
     Dim _attached As Boolean
     Dim _lastError As String
 
+    ''' <summary>把工作区文件提供给页面的保留前缀（<c>/__file/&lt;relative path&gt;</c>）。</summary>
+    Public Const WorkspaceFilePrefix As String = "/__file/"
+
+    ''' <summary>单个工作区文件一次下发的上限（字节）。</summary>
+    Public Const MaxWorkspaceFileBytes As Long = 32L * 1024 * 1024
+
     ''' <param name="view">已经完成 <c>EnsureCoreWebView2Async</c> 的 WebView2 控件。</param>
     ''' <param name="appsRoot">前端资源根目录（内含 index.html）。</param>
-    Public Sub New(view As WebView2, appsRoot As String)
+    ''' <param name="workspace">返回当前工作区根目录的委托；为空时 <c>/__file/</c> 一律 404。</param>
+    Public Sub New(view As WebView2, appsRoot As String, Optional workspace As Func(Of String) = Nothing)
         If view Is Nothing Then
             Throw New ArgumentNullException(NameOf(view))
         End If
 
         _view = view
         _root = NormalizeRoot(appsRoot)
+        _workspace = workspace
     End Sub
 
     ''' <summary>前端资源根目录的绝对路径。</summary>
@@ -152,7 +166,15 @@ Public Class AppResourceServer
                 Return
             End If
 
-            Dim relative As String = Uri.UnescapeDataString(uri.AbsolutePath).Replace("/"c, "\"c).TrimStart("\"c)
+            Dim urlPath As String = Uri.UnescapeDataString(uri.AbsolutePath)
+
+            ' 工作区文件走另一条根目录：必须在下面把路径改写成 '\' 之前分流
+            If urlPath.StartsWith(WorkspaceFilePrefix, StringComparison.OrdinalIgnoreCase) Then
+                Call ServeWorkspaceFile(e, urlPath.Substring(WorkspaceFilePrefix.Length))
+                Return
+            End If
+
+            Dim relative As String = urlPath.Replace("/"c, "\"c).TrimStart("\"c)
 
             If String.IsNullOrEmpty(relative) OrElse relative.EndsWith("\"c) Then
                 relative &= "index.html"
@@ -197,6 +219,157 @@ Public Class AppResourceServer
         End Try
     End Sub
 
+    ' ========================================================================
+    ' workspace files
+    ' ========================================================================
+
+    ''' <summary>
+    ''' 把工作区里的文件原样交给页面（<c>/__file/&lt;relative&gt;</c>）。
+    ''' 
+    ''' 只有"浏览器直接渲染也安全"的内容给出真实 MIME：图片与 PDF 由浏览器自己
+    ''' 渲染；<c>.html/.svg/.js/.xml</c> 一律按 <c>text/plain</c>，避免工作区里的
+    ''' 文档与工作台同源并拿到 <c>window.chrome.webview</c> 的能力。其余类型走
+    ''' <c>application/octet-stream</c>，由前端按扩展名选择解析库。
+    ''' </summary>
+    Private Sub ServeWorkspaceFile(e As CoreWebView2WebResourceRequestedEventArgs, rawPath As String)
+        Dim root As String = CurrentWorkspace()
+
+        If String.IsNullOrEmpty(root) Then
+            _lastError = "no workspace is open"
+            Call Respond(e, 404, "Not Found", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("no workspace is open"))
+            Return
+        End If
+
+        Dim relative As String = rawPath.Replace("/"c, "\"c).TrimStart("\"c)
+
+        If String.IsNullOrEmpty(relative) Then
+            Call Respond(e, 404, "Not Found", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("a file path is required"))
+            Return
+        End If
+
+        Dim fullPath As String = Nothing
+        Dim rejection As String = ResolveWorkspacePath(root, relative, fullPath)
+
+        If rejection IsNot Nothing Then
+            _lastError = rejection
+            Call Respond(e, 403, "Forbidden", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(rejection))
+            Return
+        End If
+
+        If Not IO.File.Exists(fullPath) Then
+            _lastError = $"404: {relative}"
+            Call Respond(e, 404, "Not Found", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes($"'{relative}' was not found in the workspace."))
+            Return
+        End If
+
+        Dim info As New FileInfo(fullPath)
+
+        If info.Length > MaxWorkspaceFileBytes Then
+            _lastError = $"413: {relative} is {info.Length} bytes"
+            Call Respond(e, 413, "Payload Too Large", "text/plain; charset=utf-8",
+                         Encoding.UTF8.GetBytes($"the file is {info.Length} bytes, above the {MaxWorkspaceFileBytes} byte preview limit."))
+            Return
+        End If
+
+        Try
+            Dim bytes As Byte() = IO.File.ReadAllBytes(fullPath)
+            Call Respond(e, 200, "OK", WorkspaceContentType(Path.GetExtension(fullPath)), bytes)
+        Catch ex As Exception
+            _lastError = ex.Message
+            Call Respond(e, 500, "Internal Server Error", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message))
+        End Try
+    End Sub
+
+    Private Function CurrentWorkspace() As String
+        If _workspace Is Nothing Then
+            Return Nothing
+        End If
+
+        Try
+            Dim root As String = _workspace()
+
+            If String.IsNullOrWhiteSpace(root) Then
+                Return Nothing
+            End If
+
+            Return NormalizeRoot(root)
+        Catch
+            Return Nothing
+        End Try
+    End Function
+
+    ''' <summary>
+    ''' 把请求的相对路径解析到工作区内。返回 Nothing 表示合法，否则是拒绝原因。
+    ''' 与会话、工具日志同处一室的 <c>.harness</c> 不接受浏览。
+    ''' </summary>
+    Friend Shared Function ResolveWorkspacePath(root As String, relative As String, ByRef fullPath As String) As String
+        fullPath = Nothing
+
+        If relative.IndexOf("..", StringComparison.Ordinal) >= 0 Then
+            Return $"illegal path '{relative}': parent directory traversal is not allowed"
+        End If
+
+        If relative.IndexOf(":"c) >= 0 Then
+            Return $"illegal path '{relative}': drive or stream specifiers are not allowed"
+        End If
+
+        Dim segments As String() = relative.Split(New Char() {"\"c, "/"c}, StringSplitOptions.RemoveEmptyEntries)
+
+        If segments.Length = 0 Then
+            Return $"illegal path '{relative}': a file path is required"
+        End If
+
+        If String.Equals(segments(0), Harness.Sandbox.ArtifactFolder, StringComparison.OrdinalIgnoreCase) Then
+            Return $"illegal path '{relative}': the '{Harness.Sandbox.ArtifactFolder}' folder holds session logs and is not browsable"
+        End If
+
+        Try
+            fullPath = Path.GetFullPath(Path.Combine(root, relative))
+        Catch ex As Exception
+            Return $"illegal path '{relative}': {ex.Message}"
+        End Try
+
+        If fullPath.Equals(root, StringComparison.OrdinalIgnoreCase) Then
+            Return $"illegal path '{relative}': a file path is required, not the workspace root"
+        End If
+
+        If Not fullPath.StartsWith(root & Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) Then
+            Return $"illegal path '{relative}': it escapes the workspace"
+        End If
+
+        Return Nothing
+    End Function
+
+    ''' <summary>
+    ''' 工作区文件下发的 Content-Type。只对"浏览器直接渲染也安全"的类型给出真实
+    ''' 媒体类型；主动内容（html/svg/js/xml）降级为纯文本。
+    ''' </summary>
+    Private Shared Function WorkspaceContentType(extension As String) As String
+        Select Case If(extension, "").ToLowerInvariant()
+            Case ".png"
+                Return "image/png"
+            Case ".jpg", ".jpeg"
+                Return "image/jpeg"
+            Case ".gif"
+                Return "image/gif"
+            Case ".webp"
+                Return "image/webp"
+            Case ".bmp"
+                Return "image/bmp"
+            Case ".ico"
+                Return "image/x-icon"
+            Case ".pdf"
+                Return "application/pdf"
+            Case ".txt", ".md", ".json", ".csv", ".tsv", ".log", ".yaml", ".yml"
+                Return "text/plain; charset=utf-8"
+            Case ".html", ".htm", ".svg", ".js", ".mjs", ".cjs", ".xml"
+                ' 这些文档一旦按主动类型下发，就会与页面同源并获得 window.chrome.webview
+                Return "text/plain; charset=utf-8"
+            Case Else
+                Return "application/octet-stream"
+        End Select
+    End Function
+
     ''' <summary>
     ''' 把请求的相对路径解析成 apps 根目录下的绝对路径。
     ''' 返回 Nothing 表示合法，否则返回拒绝原因。
@@ -236,7 +409,8 @@ Public Class AppResourceServer
                         statusCode As Integer,
                         statusText As String,
                         contentType As String,
-                        body As Byte())
+                        body As Byte(),
+                        Optional extraHeaders As String = Nothing)
 
         Dim deferral As CoreWebView2Deferral = e.GetDeferral()
 
@@ -244,9 +418,14 @@ Public Class AppResourceServer
             Dim environment As CoreWebView2Environment = _view.CoreWebView2.Environment
             Dim headers As String =
                 $"Content-Type: {contentType}" & vbCrLf &
+                "X-Content-Type-Options: nosniff" & vbCrLf &
                 "Cache-Control: no-store, no-cache, must-revalidate" & vbCrLf &
                 "Pragma: no-cache" & vbCrLf &
                 "Access-Control-Allow-Origin: *"
+
+            If Not String.IsNullOrEmpty(extraHeaders) Then
+                headers &= vbCrLf & extraHeaders
+            End If
 
             Dim stream As New MemoryStream(If(body, New Byte() {}), writable:=False)
 

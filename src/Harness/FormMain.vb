@@ -131,13 +131,15 @@ Public Class FormMain
     Private Sub BuildBackend()
         Dim bridge As New WebBridge(WebView21)
         Dim context As New WorkbenchContext(bridge)
-        Dim resource As New AppResourceServer(WebView21, AppResourceServer.ResolveAppsRoot())
+        Dim resource As New AppResourceServer(WebView21, AppResourceServer.ResolveAppsRoot(),
+                                              Function() context.Workspace)
         Dim router As New CommandRouter()
 
         Call AppCommands.Register(router, context, bridge, resource)
         Call SessionCommands.Register(router, context, bridge)
         Call SkillCommands.Register(router, context, bridge)
         Call LogCommands.Register(router, context)
+        Call WorkspaceCommands.Register(router, context)
 
         ' 恢复上次工作区同样是纯文件 IO：扫会话目录、读 state.json、准备 AgentSession
         Call context.RestoreLastWorkspace()

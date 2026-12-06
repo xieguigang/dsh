@@ -1,9 +1,7 @@
-Imports System.Diagnostics
 Imports System.IO
 Imports System.Runtime.InteropServices
 Imports System.Text
 Imports System.Text.Json.Nodes
-Imports System.Threading
 Imports Harness
 Imports Harness.SkillSystem
 Imports Microsoft.VisualBasic.ApplicationServices.Debugging
@@ -122,6 +120,8 @@ Public Module WorkbenchSelfTest
             End Try
         End If
 
+        Call RunSection("9. 工作区文件浏览与产物", Sub() TestWorkspaceFiles(workspace))
+
         Call Section("结论")
         Call _report.AppendLine($"- 断言：{_checks} 条，失败 {_failures} 条")
         Call _report.AppendLine($"- DebugAudit 记录的失败计数：{DebugAudit.FailureCount}")
@@ -167,7 +167,10 @@ Public Module WorkbenchSelfTest
             "js\views\workspace.js",
             "js\views\skills.js",
             "js\views\logs.js",
-            "js\views\settings.js"
+            "js\views\settings.js",
+            "js\views\files.js",
+            "js\preview\vendor.js",
+            "js\preview\preview.js"
         }
 
         For Each file In files
@@ -184,6 +187,23 @@ Public Module WorkbenchSelfTest
             Call Check("index.html references " & IO.Path.GetFileName(file),
                        index.Contains(file.Replace("\"c, "/"c)),
                        file)
+        Next
+
+        ' 预览库是惰性加载的，不在 index.html 里，单独确认文件已随程序发布
+        Dim bundles As String() = {
+            "vendor\xlsx\xlsx.full.min.js",
+            "vendor\jszip\jszip.min.js",
+            "vendor\docx\docx-preview.min.js",
+            "vendor\excel-preview\js-preview-excel.umd.js",
+            "vendor\excel-preview\js-preview-excel.css",
+            "vendor\pptx\pptx-preview.umd.js"
+        }
+
+        For Each bundle In bundles
+            Dim path As String = IO.Path.Combine(root, bundle)
+            Dim length As Long = If(IO.File.Exists(path), New FileInfo(path).Length, 0)
+
+            Call Check("preview bundle: " & IO.Path.GetFileName(bundle), length > 10000, $"{length} bytes")
         Next
     End Sub
 
@@ -512,7 +532,7 @@ Public Module WorkbenchSelfTest
             client.maxRounds = 2
 
             Dim watch As Stopwatch = Stopwatch.StartNew()
-            Dim task As Task(Of LLMsResponse) = Task.Run(Function() client.Chat("Reply with exactly: HARNESS-OK"))
+            Dim task As Task(Of LLMsResponse) = System.Threading.Tasks.Task.Run(Function() client.Chat("Reply with exactly: HARNESS-OK"))
             Dim finished As Boolean = task.Wait(TimeSpan.FromSeconds(150))
             watch.Stop()
 
@@ -730,6 +750,152 @@ Public Module WorkbenchSelfTest
             End Try
         End Try
     End Sub
+
+    ' ========================================================================
+    ' 9. 工作区文件浏览与产物
+    ' ========================================================================
+
+    ''' <summary>
+    ''' 离线验证文件浏览的三块地基：资源路由的路径边界、目录树命令、回合产物的
+    ''' 快照比对与落盘。
+    ''' </summary>
+    Private Sub TestWorkspaceFiles(workspace As String)
+        Dim root As String = IO.Path.GetFullPath(workspace).TrimEnd(IO.Path.DirectorySeparatorChar, IO.Path.AltDirectorySeparatorChar)
+
+        ' ---- 文件路由的路径边界 ----
+        Dim full As String = Nothing
+
+        Call Check("workspace file path accepted",
+                   AppResourceServer.ResolveWorkspacePath(root, "README.md", full) Is Nothing AndAlso IO.File.Exists(full),
+                   If(full, ""))
+
+        Call Check("workspace file traversal rejected",
+                   AppResourceServer.ResolveWorkspacePath(root, "..\..\windows\system32\drivers\etc\hosts", full) IsNot Nothing,
+                   If(full, ""))
+
+        Call Check("workspace file drive spec rejected",
+                   AppResourceServer.ResolveWorkspacePath(root, "C:\windows\win.ini", full) IsNot Nothing,
+                   If(full, ""))
+
+        Call Check("workspace file artifact folder rejected",
+                   AppResourceServer.ResolveWorkspacePath(root, Harness.Sandbox.ArtifactFolder & "\sessions", full) IsNot Nothing,
+                   If(full, ""))
+
+        ' ---- 目录树命令 ----
+        Dim entries As JsonArray = ParseTree(WorkspaceCommands.ListFolder(root, "", 500))
+        Dim names As List(Of String) = EntryNames(entries)
+
+        Call Check("tree lists the markdown file", names.Contains("README.md"), String.Join(", ", names))
+        Call Check("tree lists the data folder", names.Contains("data"), String.Join(", ", names))
+        Call Check("tree hides the artifact folder",
+                   Not names.Contains(Harness.Sandbox.ArtifactFolder), String.Join(", ", names))
+
+        Dim subEntries As JsonArray = ParseTree(WorkspaceCommands.ListFolder(root, "data", 50))
+        Call Check("tree lists a sub folder", EntryNames(subEntries).Contains("measurements.csv"),
+                   String.Join(", ", EntryNames(subEntries)))
+
+        Dim limited As JsonArray = ParseTree(WorkspaceCommands.ListFolder(root, "", 1))
+        Call Check("tree honours the limit", limited.Count = 1, limited.Count.ToString())
+
+        Call Check("tree rejects a climbing path",
+                   WorkspaceCommands.ListFolder(root, "..", 10).Contains("""ok"":false"),
+                   "traversal")
+
+        ' ---- 回合快照差异 ----
+        Dim before As Dictionary(Of String, WorkspaceSnapshot.FileStamp) = WorkspaceSnapshot.Capture(workspace)
+
+        Call IO.File.WriteAllText(IO.Path.Combine(workspace, "artifact-added.md"), "# added" & vbCrLf)
+        Call IO.File.WriteAllText(IO.Path.Combine(workspace, "notes.txt"), "changed content" & vbCrLf)
+        Call IO.File.Delete(IO.Path.Combine(workspace, "README.md"))
+
+        Dim after As Dictionary(Of String, WorkspaceSnapshot.FileStamp) = WorkspaceSnapshot.Capture(workspace)
+        Dim change As WorkspaceSnapshot.WorkspaceChange = WorkspaceSnapshot.Diff(before, after)
+
+        Call Check("snapshot detects an added file",
+                   change.Added.Any(Function(f) f.Path = "artifact-added.md"),
+                   String.Join(", ", change.Added.Select(Function(f) f.Path)))
+
+        Call Check("snapshot detects a modified file",
+                   change.Modified.Any(Function(f) f.Path = "notes.txt"),
+                   String.Join(", ", change.Modified.Select(Function(f) f.Path)))
+
+        Call Check("snapshot detects a deleted file",
+                   change.Deleted.Any(Function(f) f.Path = "README.md"),
+                   String.Join(", ", change.Deleted.Select(Function(f) f.Path)))
+
+        Call Check("snapshot ignores the artifact folder",
+                   Not after.Keys.Any(Function(key) key.StartsWith(Harness.Sandbox.ArtifactFolder, StringComparison.OrdinalIgnoreCase)),
+                   after.Count.ToString() & " files")
+
+        ' ---- 产物记录 ----
+        Dim artifactsPath As String = IO.Path.Combine(workspace, Harness.Sandbox.ArtifactFolder, "sessions", "selftest-artifacts", "artifacts.json")
+
+        If IO.File.Exists(artifactsPath) Then
+            Call IO.File.Delete(artifactsPath)
+        End If
+
+        Dim turn As Integer = TurnArtifacts.Append(artifactsPath, NewArtifactRecord("r1"))
+        Call Check("artifact record starts at turn 1", turn = 1, turn.ToString())
+
+        Dim second As Integer = TurnArtifacts.Append(artifactsPath, NewArtifactRecord("r2"))
+        Call Check("artifact record increments the turn", second = 2, second.ToString())
+
+        Dim stored As JsonArray = TurnArtifacts.Load(artifactsPath)
+        Call Check("artifact file round trips",
+                   stored.Count = 2 AndAlso stored(0)("turn").GetValue(Of Integer)() = 1,
+                   stored.Count.ToString() & " turns")
+
+        For i As Integer = 3 To TurnArtifacts.MaxTurns + 5
+            Call TurnArtifacts.Append(artifactsPath, NewArtifactRecord("r" & i))
+        Next
+
+        Dim trimmed As JsonArray = TurnArtifacts.Load(artifactsPath)
+        Call Check("artifact history is capped", trimmed.Count = TurnArtifacts.MaxTurns,
+                   trimmed.Count.ToString() & " turns")
+    End Sub
+
+    Private Function NewArtifactRecord(runId As String) As JsonObject
+        Return BridgeProtocol.J(
+            "at", DateTimeOffset.Now.ToString("o"),
+            "runId", runId,
+            "added", New JsonArray(),
+            "modified", New JsonArray(),
+            "deleted", New JsonArray())
+    End Function
+
+    Private Function ParseTree(listing As String) As JsonArray
+        Dim envelope As JsonObject = TryCast(JsonNode.Parse(listing), JsonObject)
+
+        If envelope Is Nothing Then
+            Return New JsonArray()
+        End If
+
+        Dim data As JsonObject = TryCast(envelope("data"), JsonObject)
+
+        If data Is Nothing Then
+            Return New JsonArray()
+        End If
+
+        Return If(TryCast(data("entries"), JsonArray), New JsonArray())
+    End Function
+
+    Private Function EntryNames(entries As JsonArray) As List(Of String)
+        Dim names As New List(Of String)()
+
+        If entries Is Nothing Then
+            Return names
+        End If
+
+        For Each node As JsonNode In entries
+            Dim item As JsonObject = TryCast(node, JsonObject)
+
+            If item IsNot Nothing AndAlso item.ContainsKey("name") Then
+                Call names.Add(item("name").ToString())
+            End If
+        Next
+
+        Return names
+    End Function
 
     ''' <summary>
     ''' 解析 <c>--llm &lt;path&gt;</c> / <c>--llm=&lt;path&gt;</c>；没有时返回 Nothing 表示用自动定位。

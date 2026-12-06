@@ -236,8 +236,11 @@
 
         state.view = name;
 
-        if (name === 'logs' && window.HarnessViews.logs.reset) {
-            window.HarnessViews.logs.reset();
+        // 视图可选的 reset()：进入视图前清掉一次性的筛选/选中状态
+        const next = window.HarnessViews[name];
+
+        if (next && next.reset) {
+            next.reset();
         }
 
         render();
@@ -500,7 +503,7 @@
 
     document.addEventListener('keydown', function (event) {
         if (event.ctrlKey && !event.shiftKey && !event.altKey) {
-            const map = { '1': 'chat', '2': 'workspace', '3': 'skills', '4': 'logs', '5': 'settings' };
+            const map = { '1': 'chat', '2': 'workspace', '3': 'skills', '4': 'logs', '5': 'settings', '6': 'files' };
 
             if (map[event.key]) {
                 event.preventDefault();
@@ -577,6 +580,7 @@
     bridge.on('permission.request', function (payload) { handleEvent('permission.request', payload); });
     bridge.on('permission.closed', function (payload) { handleEvent('permission.closed', payload); });
     bridge.on('app.status', function (payload) { handleEvent('app.status', payload); });
+    bridge.on('workspace.changed', function (payload) { handleEvent('workspace.changed', payload); });
 
     // 页面可见时轻量校准一次状态（例如宿主在后台写入了新的日志）
     document.addEventListener('visibilitychange', function () {

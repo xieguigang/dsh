@@ -1,6 +1,4 @@
-Imports System.Diagnostics
 Imports System.Text.Json.Nodes
-Imports System.Threading.Tasks
 Imports Microsoft.Web.WebView2.Core
 Imports Microsoft.Web.WebView2.WinForms
 
@@ -10,7 +8,7 @@ Imports Microsoft.Web.WebView2.WinForms
 ''' 入站：<see cref="CoreWebView2.WebMessageReceived"/>，把 <c>request</c> 报文交给
 ''' 命令分发器（<see cref="Attach"/> 传入的委托），再把结果以 <c>reply</c> 回送。
 ''' 
-''' 出站：<see cref="PostWebMessageAsJson"/>，只在 UI 线程调用；从工具线程、
+''' 出站："PostWebMessageAsJson"，只在 UI 线程调用；从工具线程、
 ''' LLM 流式回调等后台线程调用 <see cref="Push"/> 时会自动 <c>BeginInvoke</c> 封送。
 ''' 
 ''' 任何异常都在这里被拦住：命令处理器的失败只会变成一条
@@ -66,6 +64,12 @@ Public Class WebBridge
         Dim command As String = Nothing
 
         Try
+            ' 只认工作台自己的顶层页面：预览文档即便与页面同源，也不该能驱动宿主命令
+            If Not IsTrustedSource(e.Source) Then
+                Call WorkbenchLog.Write("bridge", $"ignored a message from an untrusted source: {e.Source}")
+                Return
+            End If
+
             Dim root As JsonObject = BridgeProtocol.Payload(e.WebMessageAsJson)
 
             If BridgeProtocol.Str(root, "type") <> BridgeProtocol.KindRequest Then
@@ -152,6 +156,24 @@ Public Class WebBridge
     End Sub
 
     ''' <summary>
+    ''' 只接受工作台顶层页面（<c>https://harness.local/index.html</c>）发来的报文。
+    ''' 预览的 HTML 文档与服务同源，若不加限制，它们也能向宿主发命令。
+    ''' </summary>
+    Private Shared Function IsTrustedSource(source As String) As Boolean
+        If String.IsNullOrEmpty(source) Then
+            Return False
+        End If
+
+        If Not source.StartsWith(AppResourceServer.BaseUrl, StringComparison.OrdinalIgnoreCase) Then
+            Return False
+        End If
+
+        Dim rest As String = source.Substring(AppResourceServer.BaseUrl.Length)
+
+        Return rest.StartsWith("index.html", StringComparison.OrdinalIgnoreCase)
+    End Function
+
+    ''' <summary>
     ''' 真正写往页面。必须在 UI 线程执行：后台线程调用时封送去 UI 线程，
     ''' 但封送目标可能已经销毁（窗体关闭中），因此每一步都做存活性判断。
     ''' </summary>
@@ -166,9 +188,9 @@ Public Class WebBridge
             Else
                 Call PostCore(json)
             End If
-        Catch ex As InvalidOperationException
+        Catch ex As Exception
             ' 句柄在封送过程中被销毁：丢弃这条推送即可，会话状态仍以磁盘日志为准
-        Catch ex As ObjectDisposedException
+            Call App.LogException(ex)
         End Try
     End Sub
 

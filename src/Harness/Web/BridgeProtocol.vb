@@ -40,6 +40,11 @@ Public Module BridgeProtocol
     Public Const EventPermissionClosed As String = "permission.closed"
     ''' <summary>会话 / 工作区级别的状态发生变化，页面应刷新快照。</summary>
     Public Const EventStatus As String = "app.status"
+    ''' <summary>
+    ''' 一个回合结束后，本轮工作区新增 / 修改 / 删除的文件清单
+    ''' （payload: <c>sessionId, turn, added[], modified[], deleted[]</c>）。
+    ''' </summary>
+    Public Const EventWorkspaceChanged As String = "workspace.changed"
 
     ''' <summary>
     ''' 统一序列化选项：忽略空值、不转义中文与斜杠、属性名保持代码中的写法

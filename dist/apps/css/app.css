@@ -1327,3 +1327,331 @@ dl.kv dd { margin: 0; word-break: break-all; }
     .activitybar .activity { height: 38px; }
     .path-button { max-width: 30vw; }
 }
+
+/* ══ 工作区文件树 ═══════════════════════════════════════════════════ */
+
+.tree-root {
+    padding: 6px 10px 4px;
+    font-size: var(--font-size-xs);
+    color: var(--fg-muted);
+    border-bottom: 1px solid var(--border);
+}
+
+.tree-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding-right: 8px;
+    border-left: 2px solid transparent;
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+    user-select: none;
+}
+
+.tree-row:hover {
+    background: var(--bg-hover);
+}
+
+.tree-row.active {
+    background: var(--bg-active);
+    border-left-color: var(--accent);
+}
+
+.tree-chevron {
+    flex: 0 0 12px;
+    width: 12px;
+    text-align: center;
+    font-size: 10px;
+    color: var(--fg-faint);
+}
+
+.ext-badge {
+    flex: 0 0 auto;
+    min-width: 24px;
+    padding: 0 3px;
+    font-size: 9px;
+    line-height: 14px;
+    letter-spacing: 0.02em;
+    text-align: center;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    color: var(--fg-muted);
+}
+
+.ext-badge.dir {
+    color: var(--accent);
+    border-color: var(--accent-line);
+}
+
+.tree-name {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tree-meta {
+    flex: 0 0 auto;
+    font-size: var(--font-size-xs);
+    color: var(--fg-faint);
+}
+
+.tree-hint {
+    padding: 3px 10px;
+    font-size: var(--font-size-xs);
+    color: var(--fg-faint);
+}
+
+/* ══ 本轮产物 ═══════════════════════════════════════════════════════ */
+
+.artifact-turn {
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.artifact-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px 4px;
+}
+
+.artifact-turn-label {
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+    color: var(--fg-muted);
+}
+
+.artifact-counts {
+    display: flex;
+    gap: 4px;
+}
+
+.artifact-time {
+    margin-left: auto;
+    font-size: var(--font-size-xs);
+    color: var(--fg-faint);
+}
+
+.artifact-files {
+    display: flex;
+    flex-direction: column;
+}
+
+.artifact-file {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+}
+
+.artifact-file:hover {
+    background: var(--bg-hover);
+}
+
+.artifact-sign {
+    flex: 0 0 10px;
+    width: 10px;
+    text-align: center;
+    font-family: var(--font-mono);
+}
+
+.artifact-sign.ok { color: var(--ok); }
+.artifact-sign.warn { color: var(--warn); }
+.artifact-sign.err { color: var(--err); }
+
+.artifact-path {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ══ 文件预览 ═══════════════════════════════════════════════════════ */
+
+.preview-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+}
+
+.preview-inner {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+}
+
+.preview-note {
+    padding: 7px 16px;
+    font-size: var(--font-size-xs);
+    color: var(--fg-muted);
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border);
+}
+
+.preview-markdown,
+.docx-view {
+    padding: 18px 22px;
+    max-width: 980px;
+}
+
+.preview-image {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+}
+
+.preview-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 16px;
+}
+
+.preview-frame {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 480px;
+    border: 0;
+    background: #fff;
+}
+
+.preview-actions {
+    padding: 8px 16px;
+    border-top: 1px solid var(--border);
+}
+
+.code-view {
+    display: flex;
+    align-items: flex-start;
+    min-width: max-content;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.code-gutter {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 12px 8px 12px 14px;
+    text-align: right;
+    color: var(--fg-faint);
+    background: var(--bg-subtle);
+    border-right: 1px solid var(--border);
+    user-select: none;
+}
+
+.code-body {
+    flex: 1 1 auto;
+    margin: 0;
+    padding: 12px 16px;
+    white-space: pre;
+    tab-size: 4;
+}
+
+.sheet-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 6px 12px 0;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-subtle);
+}
+
+.sheet-tabs .tab {
+    padding: 4px 10px;
+    font-size: var(--font-size-sm);
+    color: var(--fg-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-bottom: none;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.sheet-tabs .tab.active {
+    color: var(--fg);
+    background: var(--bg-editor);
+    border-color: var(--border);
+    border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.sheet-view {
+    padding: 0 0 16px;
+}
+
+.preview-markdown img {
+    max-width: 100%;
+}
+
+.preview-markdown table {
+    border-collapse: collapse;
+    margin: 8px 0;
+}
+
+.preview-markdown td,
+.preview-markdown th {
+    border: 1px solid var(--border);
+    padding: 4px 8px;
+}
+
+/* Excel：交给 x-spreadsheet 画网格，容器只需要给出可测的高度 */
+.excel-preview {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 480px;
+    background: #fff;
+}
+
+/* PowerPoint：渲染库解析不出页面时的文字版兜底 */
+.ppt-text-card {
+    margin: 10px 16px;
+    padding: 10px 12px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+
+.ppt-text-index {
+    margin-bottom: 6px;
+    font-size: var(--font-size-xs);
+    color: var(--fg-faint);
+}
+
+.ppt-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 0 0 4px;
+}
+
+.ppt-text-body p {
+    margin: 2px 0;
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+}
+
+.preview-unsupported {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 48px 24px;
+    text-align: center;
+}
+
+.preview-unsupported h2 {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.preview-unsupported p {
+    max-width: 620px;
+    font-size: var(--font-size-sm);
+}

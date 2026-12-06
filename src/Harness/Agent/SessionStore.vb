@@ -3,6 +3,8 @@ Imports System.Text
 Imports System.Text.Json
 Imports System.Text.Json.Serialization
 Imports Harness
+Imports Harness.Logging
+Imports Ollama
 
 ''' <summary>
 ''' 一个会话的元数据。会话本体（消息数组）另存为 <c>messages.json</c>，
@@ -37,7 +39,7 @@ Public Class SessionMeta
 
     ''' <summary>
     ''' 这个会话历次运行时用到的工具日志 id（= <c>.harness\toolcalls\&lt;id&gt;</c>）。
-    ''' <see cref="Global.Logging.ToolCallLogger"/> 的 session id 由构造时自动生成且不可指定，
+    ''' <see cref="ToolCallLogger"/> 的 session id 由构造时自动生成且不可指定，
     ''' 因此只能把它回填到会话元数据里做对账。
     ''' </summary>
     <JsonPropertyName("runs")>
@@ -114,6 +116,13 @@ Public Class SessionStore
     ''' <summary>指定会话的长期记忆归档文件。</summary>
     Public Function ArchiveFile(id As String) As String
         Return IO.Path.Combine(GetFolder(id), "archive.jsonl")
+    End Function
+
+    ''' <summary>
+    ''' 指定会话的产物记录：每个回合一条，记录本轮工作区新增 / 修改 / 删除的文件。
+    ''' </summary>
+    Public Function ArtifactsFile(id As String) As String
+        Return IO.Path.Combine(GetFolder(id), "artifacts.json")
     End Function
 
     ''' <summary>列出全部会话，按更新时间倒序。</summary>

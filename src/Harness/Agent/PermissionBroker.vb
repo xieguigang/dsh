@@ -1,11 +1,10 @@
 Imports System.Threading
-Imports System.Threading.Tasks
 Imports Harness
 
 ''' <summary>
 ''' 沙盒授权请求与 Web 界面之间的桥。
 ''' 
-''' <see cref="Global.Sandbox.RequestPermission"/> 在**工具执行线程**上同步触发，
+''' <see cref="Sandbox.RequestPermission"/> 在**工具执行线程**上同步触发，
 ''' 而用户在页面上点击按钮是异步的。这里的做法：
 ''' 
 ''' 1. 把请求转成 <see cref="PendingPermission"/>，推送 <c>permission.request</c> 事件；
@@ -213,7 +212,7 @@ Public Class PermissionBroker
 
     ''' <summary>
     ''' 当前工作区根目录，仅用于给弹窗标注「工作区内 / 外」；
-    ''' 真正的判定由 <see cref="Global.Sandbox"/> 完成。
+    ''' 真正的判定由 <see cref="Sandbox"/> 完成。
     ''' </summary>
     Public Property Workspace As String
 

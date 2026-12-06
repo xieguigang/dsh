@@ -1,8 +1,8 @@
 Imports System.IO
 Imports System.Text.Json.Nodes
 Imports System.Threading
-Imports System.Threading.Tasks
 Imports Harness
+Imports Harness.Logging
 Imports Ollama
 
 ''' <summary>
@@ -19,7 +19,7 @@ Imports Ollama
 '''    重建前先把消息落盘，重建后再从盘上加载，保证上下文不丢。
 ''' 4. <see cref="Close"/> — 收尾：保存消息、写 meta、关闭日志。
 ''' 
-''' 日志对齐：<see cref="Global.Logging.ToolCallLogger"/> 的 session id 在 <c>New Sandbox</c> 时
+''' 日志对齐：<see cref="ToolCallLogger"/> 的 session id 在 <c>New Sandbox</c> 时
 ''' 自动生成且不可指定，因此这里把它取出来当作「本次运行」的 id，再用同一个 id 打开
 ''' LLM 会话日志，并在两份日志的 <c>session.json</c> 里互相记录对方目录。
 ''' </summary>
@@ -383,6 +383,10 @@ Public Class AgentSession
             Async Function() As Task
                 Dim failure As String = Nothing
 
+                ' 回合开始前留一份工作区快照：结束时比对出"本轮变更"。
+                ' 采集在后台线程，且 WorkspaceSnapshot 自己吞异常，不会影响对话。
+                Dim before As Dictionary(Of String, WorkspaceSnapshot.FileStamp) = WorkspaceSnapshot.Capture(_store.Workspace)
+
                 Try
                     Await client.Chat(text, token)
                 Catch ex As MaxTryRunException
@@ -392,7 +396,7 @@ Public Class AgentSession
                 Catch ex As Exception
                     failure = ex.Message
                 Finally
-                    Call FinishTurn(failure)
+                    Call FinishTurn(failure, before)
                 End Try
             End Function)
     End Function
@@ -477,7 +481,8 @@ Public Class AgentSession
     End Sub
 
     ''' <summary>一轮生成结束后的收尾：落盘、写 meta、发状态、应用排队的档位变更。</summary>
-    Private Sub FinishTurn(failure As String)
+    Private Sub FinishTurn(failure As String,
+                           Optional before As Dictionary(Of String, WorkspaceSnapshot.FileStamp) = Nothing)
         Try
             If _memory IsNot Nothing Then
                 Call _memory.Save()
@@ -505,6 +510,9 @@ Public Class AgentSession
 
         Call PushState(If(String.IsNullOrEmpty(failure), "end", "error"), failure)
 
+        ' 先让页面解除 busy，再做产物扫描：扫描慢一点也不会拖住下一轮输入
+        Call RecordArtifacts(before)
+
         If _pendingPolicy.HasValue Then
             Dim queued As SecurityPolicy = _pendingPolicy.Value
             _pendingPolicy = Nothing
@@ -512,6 +520,60 @@ Public Class AgentSession
             Call Rebuild(queued)
         End If
     End Sub
+
+    ' ========================================================================
+    ' turn artifacts
+    ' ========================================================================
+
+    ''' <summary>
+    ''' 落盘并推送"本轮变更"：把回合结束时的快照与开始前的快照比对。
+    ''' 整个过程吞掉异常——产物记录失败绝不能把一轮成功的对话标成失败。
+    ''' </summary>
+    Private Sub RecordArtifacts(before As Dictionary(Of String, WorkspaceSnapshot.FileStamp))
+        If before Is Nothing OrElse _store Is Nothing Then
+            Return
+        End If
+
+        Try
+            Dim after As Dictionary(Of String, WorkspaceSnapshot.FileStamp) = WorkspaceSnapshot.Capture(_store.Workspace)
+            Dim change As WorkspaceSnapshot.WorkspaceChange = WorkspaceSnapshot.Diff(before, after)
+
+            If change.IsEmpty Then
+                Return
+            End If
+
+            Dim path As String = _store.ArtifactsFile(_meta.Id)
+
+            Dim record As JsonObject = BridgeProtocol.J(
+                "at", DateTimeOffset.Now.ToString("o"),
+                "runId", If(_meta.Runs Is Nothing OrElse _meta.Runs.Count = 0, "", _meta.Runs.Last()),
+                "added", ToJsonArray(change.Added),
+                "modified", ToJsonArray(change.Modified),
+                "deleted", ToJsonArray(change.Deleted))
+
+            Dim turn As Integer = TurnArtifacts.Append(path, record)
+
+            Call _push(BridgeProtocol.EventWorkspaceChanged, New With {
+                .sessionId = _meta.Id,
+                .turn = turn,
+                .added = record("added"),
+                .modified = record("modified"),
+                .deleted = record("deleted")
+            })
+        Catch ex As Exception
+            Call WorkbenchLog.Write("artifacts", $"turn scan failed: {ex.Message}")
+        End Try
+    End Sub
+
+    Private Shared Function ToJsonArray(items As List(Of WorkspaceSnapshot.ChangedFile)) As JsonArray
+        Dim array As New JsonArray()
+
+        For Each item As WorkspaceSnapshot.ChangedFile In items
+            Call array.Add(BridgeProtocol.J("path", item.Path, "size", item.Size))
+        Next
+
+        Return array
+    End Function
 
     ' ========================================================================
     ' snapshots

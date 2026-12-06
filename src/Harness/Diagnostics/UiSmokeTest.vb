@@ -26,6 +26,56 @@ Public Module UiSmokeTest
     Private ReadOnly Prompt As String =
         "Use the workspace-inventory skill to count the files in this workspace, then answer in one short sentence."
 
+    ''' <summary>
+    ''' 按需加载三套渲染库，并用内存里造的一个 xlsx 真的渲染一次：
+    ''' 只要有 canvas 就说明 excel-preview / x-spreadsheet 通了；docx 与 pptx
+    ''' 在这里只验证库已就绪（真实文件由 Office 小节逐个点开验证）。
+    ''' </summary>
+    Private ReadOnly VendorProbe As String =
+        "(function () {
+            const V = window.HarnessPreviewVendor;
+
+            const run = async function () {
+                await V.loadStyle(V.excelStyle);
+                await V.loadScript(V.jszip);
+                await V.loadScript(V.docx);
+                await V.loadScript(V.excelPreview);
+                await V.loadScript(V.pptx);
+                await V.loadScript(V.xlsx);
+
+                const book = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['a', 'b'], [1, 2]]), 'S1');
+                const buffer = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
+
+                const box = document.createElement('div');
+                box.style.width = '420px';
+                box.style.height = '300px';
+                box.style.position = 'absolute';
+                box.style.left = '-9999px';
+                document.body.appendChild(box);
+
+                const previewer = jsPreviewExcel.init(box, {});
+                await previewer.preview(buffer);
+                await new Promise(function (resolve) { setTimeout(resolve, 600); });
+
+                const canvases = box.querySelectorAll('canvas').length;
+                previewer.destroy();
+                box.remove();
+
+                window.__previewProbe = JSON.stringify({
+                    canvases: canvases,
+                    docx: typeof docx.renderAsync,
+                    pptx: typeof pptxPreview.init
+                });
+            };
+
+            run().catch(function (error) {
+                window.__previewProbe = JSON.stringify({ error: String((error && error.message) || error) });
+            });
+
+            return 'started';
+        })()"
+
     Public Async Function Run(webView As WebView2, context As WorkbenchContext) As Task
         Dim report As New StringBuilder()
         Dim stamp As String = DateTime.Now.ToString("yyyyMMdd-HHmmss")
@@ -71,7 +121,7 @@ Public Module UiSmokeTest
             Dim info As JsonNode = JsonNode.Parse(If(skeleton, "null"))
 
             failures += Check(report, "前端骨架已加载", info IsNot Nothing AndAlso info("harness").GetValue(Of Boolean)(), skeleton)
-            failures += Check(report, "五个活动栏视图", info IsNot Nothing AndAlso info("activity").GetValue(Of Integer)() = 5, $"{info?("activity")}")
+            failures += Check(report, "六个活动栏视图", info IsNot Nothing AndAlso info("activity").GetValue(Of Integer)() = 6, $"{info?("activity")}")
             failures += Check(report, "侧边栏与主编辑区存在",
                               info IsNot Nothing AndAlso info("sidebar").GetValue(Of Boolean)() AndAlso info("editor").GetValue(Of Boolean)(),
                               "sidebar/editor")
@@ -313,6 +363,126 @@ Public Module UiSmokeTest
             failures += Check(report, "工作区视图渲染统计卡片",
                               workspaceInfo IsNot Nothing AndAlso workspaceInfo("stats").GetValue(Of Integer)() > 0,
                               $"{workspaceInfo?("stats")} cards")
+
+            ' 6b. 文件浏览器：目录树、文件预览与产物面板
+            Await EvalAsync(webView, "(() => { window.Harness.switchView('files'); return 'ok'; })()")
+            Await Task.Delay(800)
+
+            Dim filesTree As String = Await EvalAsync(webView, "
+                (() => {
+                    const rows = Array.from(document.querySelectorAll('#sidebarBody .tree-row'));
+                    const readme = rows.find(function (row) { return (row.textContent || '').indexOf('README.md') >= 0; });
+                    if (readme) { readme.click(); }
+                    return JSON.stringify({ rows: rows.length, readme: !!readme });
+                })()")
+
+            Dim filesTreeInfo As JsonNode = JsonNode.Parse(If(filesTree, "null"))
+
+            failures += Check(report, "文件视图列出目录条目",
+                              filesTreeInfo IsNot Nothing AndAlso filesTreeInfo("rows").GetValue(Of Integer)() > 0,
+                              $"{filesTreeInfo?("rows")} rows")
+            failures += Check(report, "文件视图能找到 README.md",
+                              filesTreeInfo IsNot Nothing AndAlso filesTreeInfo("readme").GetValue(Of Boolean)(),
+                              filesTree)
+
+            Await Task.Delay(800)
+
+            Dim filesPreview As String = Await EvalAsync(webView, "
+                (() => JSON.stringify({
+                    preview: ((document.querySelector('.preview-inner') || {}).textContent || '').slice(0, 200),
+                    badges: document.querySelectorAll('#sidebarBody .ext-badge').length
+                }))()")
+
+            Dim filesPreviewInfo As JsonNode = JsonNode.Parse(If(filesPreview, "null"))
+
+            failures += Check(report, "文件预览渲染出内容",
+                              filesPreviewInfo IsNot Nothing AndAlso
+                              filesPreviewInfo("preview").ToString().IndexOf("selftest workspace", StringComparison.OrdinalIgnoreCase) >= 0,
+                              filesPreview)
+            failures += Check(report, "文件树显示扩展名徽标",
+                              filesPreviewInfo IsNot Nothing AndAlso filesPreviewInfo("badges").GetValue(Of Integer)() > 0,
+                              $"{filesPreviewInfo?("badges")} badges")
+
+            ' 6c. Office 端到端：工作区里若有 xlsx/docx/pptx，就逐个点开看预览
+            Dim officeTargets As String = Await EvalAsync(webView, "
+                (() => {
+                    const rows = Array.from(document.querySelectorAll('#sidebarBody .tree-row'));
+                    return JSON.stringify(rows
+                        .map(function (row) { return ((row.querySelector('.tree-name') || {}).textContent || ''); })
+                        .filter(function (name) {
+                            const lower = name.toLowerCase();
+                            return lower.endsWith('.xlsx') || lower.endsWith('.docx') || lower.endsWith('.pptx');
+                        }));
+                })()")
+
+            Dim officeNames As JsonArray = TryCast(JsonNode.Parse(If(officeTargets, "[]")), JsonArray)
+
+            If officeNames Is Nothing OrElse officeNames.Count = 0 Then
+                Call report.AppendLine("- 跳过 Office 端到端：工作区根目录没有 xlsx/docx/pptx")
+            Else
+                For Each nameNode As JsonNode In officeNames
+                    Dim fileName As String = nameNode.ToString()
+
+                    Await EvalAsync(webView, $"
+                        (() => {{
+                            const rows = Array.from(document.querySelectorAll('#sidebarBody .tree-row'));
+                            const row = rows.find(function (item) {{
+                                const name = ((item.querySelector('.tree-name') || {{}}).textContent || '');
+                                return name === {JsonString(fileName)};
+                            }});
+                            if (row) {{ row.click(); }}
+                            return 'ok';
+                        }})()")
+
+                    Await Task.Delay(6000)
+
+                    Dim officePreview As String = Await EvalAsync(webView, "
+                        (() => JSON.stringify({
+                            canvases: document.querySelectorAll('.preview-inner canvas').length,
+                            docxNodes: document.querySelectorAll('.preview-inner [class*=""docx""]').length,
+                            slides: document.querySelectorAll('.preview-inner [class*=""pptx-preview-slide-wrapper""]').length,
+                            pptCards: document.querySelectorAll('.preview-inner .ppt-text-card').length,
+                            error: ((document.querySelector('.preview-inner .preview-unsupported p') || {}).textContent || '')
+                        }))()")
+
+                    Dim officePreviewInfo As JsonNode = JsonNode.Parse(If(officePreview, "null"))
+                    Dim rendered As Integer = 0
+
+                    If officePreviewInfo IsNot Nothing Then
+                        Dim lower As String = fileName.ToLowerInvariant()
+
+                        If lower.EndsWith(".xlsx") OrElse lower.EndsWith(".xlsm") OrElse lower.EndsWith(".xls") Then
+                            rendered = officePreviewInfo("canvases").GetValue(Of Integer)()
+                        ElseIf lower.EndsWith(".docx") Then
+                            rendered = officePreviewInfo("docxNodes").GetValue(Of Integer)()
+                        ElseIf lower.EndsWith(".pptx") Then
+                            rendered = officePreviewInfo("slides").GetValue(Of Integer)() +
+                                       officePreviewInfo("pptCards").GetValue(Of Integer)()
+                        Else
+                            rendered = 1
+                        End If
+                    End If
+
+                    failures += Check(report, "Office 文件渲染出预览：" & fileName,
+                                      rendered > 0, officePreview)
+                Next
+            End If
+
+            ' 6d. 渲染库：只有点到对应格式才加载；这里主动触发一次，验证三套库真的能渲染
+            Await EvalAsync(webView, VendorProbe)
+            Await Task.Delay(6000)
+
+            Dim probeRaw As String = Await EvalAsync(webView, "window.__previewProbe || ''")
+            Dim probeInfo As JsonNode = JsonNode.Parse(If(probeRaw, "null"))
+            Dim probeObject As JsonObject = TryCast(probeInfo, JsonObject)
+
+            failures += Check(report, "渲染库可加载并真实渲染（xlsx canvas / docx / pptx）",
+                              probeObject IsNot Nothing AndAlso
+                              Not probeObject.ContainsKey("error") AndAlso
+                              probeObject("canvases").GetValue(Of Integer)() >= 1 AndAlso
+                              probeObject("docx").ToString() = "function" AndAlso
+                              probeObject("pptx").ToString() = "function",
+                              probeRaw)
 
             Dim settingsView As String = Await EvalAsync(webView, "
                 (() => {

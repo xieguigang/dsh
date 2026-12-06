@@ -1,6 +1,5 @@
 ﻿Imports System.IO
 Imports System.Threading
-Imports System.Threading.Tasks
 Imports Microsoft.Web.WebView2.Core
 
 Namespace My
@@ -110,7 +109,7 @@ Namespace My
             Call LogCrash("UI thread exception", e.Exception)
         End Sub
 
-        Private Sub OnUnhandledException(sender As Object, e As System.UnhandledExceptionEventArgs)
+        Private Overloads Sub OnUnhandledException(sender As Object, e As System.UnhandledExceptionEventArgs)
             Call LogCrash("unhandled exception", TryCast(e.ExceptionObject, Exception))
         End Sub
 

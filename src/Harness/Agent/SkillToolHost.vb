@@ -1,9 +1,9 @@
-Imports System.Diagnostics
 Imports System.IO
 Imports System.Runtime.ExceptionServices
 Imports System.Text
 Imports System.Text.Json.Nodes
 Imports Harness
+Imports Harness.Logging
 Imports Harness.SkillSystem
 Imports Ollama
 Imports Ollama.JSON.FunctionCall
@@ -28,7 +28,7 @@ Imports Ollama.JSON.FunctionCall
 ''' 
 ''' 每个工具的后端都经过两层包装：
 ''' 
-''' 1. <see cref="Global.Logging.ToolCallLogger.Wrap"/> —— 把参数、结果、耗时、状态写进
+''' 1. <see cref="ToolCallLogger.Wrap"/> —— 把参数、结果、耗时、状态写进
 '''    <c>.harness\toolcalls\&lt;runId&gt;\tool-calls.json</c>，这是「工具调用历史」的数据源；
 ''' 2. <see cref="Watch"/> —— 再向页面推送一条 <c>tool.call</c> 事件，让对话里的工具卡片
 '''    可以实时出现（历史视图仍然读磁盘日志，两者互不依赖）。
