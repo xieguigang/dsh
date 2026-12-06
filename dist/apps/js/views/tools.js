@@ -14,8 +14,17 @@
         selected: null,
         data: null,
         loading: false,
-        error: null
+        error: null,
+        expanded: new Set(),   // 展开的树节点（"src:sandbox" / "src:sandbox|cat:文件"）
+        expandedReady: false
     };
+
+    /** 树的第一层：工具来源。沙盒排在最前，符合「沙盒 function tool 浏览器」的定位。 */
+    const SOURCES = [
+        { key: 'sandbox', label: '沙盒工具' },
+        { key: 'skill', label: '技能工具' },
+        { key: 'workbench', label: '工作台工具' }
+    ];
 
     // ==================================================================
     // 数据
@@ -92,6 +101,73 @@
             Boolean(window.Harness.state.session && window.Harness.state.session.mode === 'Ask');
     }
 
+    function normalSource(source) {
+        return source === 'skill' || source === 'workbench' ? source : 'sandbox';
+    }
+
+    function sourceLabel(source) {
+        const key = normalSource(source);
+        const found = SOURCES.filter(function (item) { return item.key === key; })[0];
+
+        return found ? found.label : (source || '工具');
+    }
+
+    function enabledCount(items) {
+        return items.filter(function (tool) { return tool.enabled; }).length;
+    }
+
+    /** 首次拿到目录时默认展开所有来源与分类，之后尊重用户的折叠状态。 */
+    function ensureExpanded() {
+        if (local.expandedReady || !local.data) {
+            return;
+        }
+
+        local.expandedReady = true;
+
+        tools().forEach(function (tool) {
+            const key = 'src:' + normalSource(tool.source);
+
+            local.expanded.add(key);
+            local.expanded.add(key + '|cat:' + (tool.category || ''));
+        });
+    }
+
+    function toggleGroup(key) {
+        if (local.expanded.has(key)) {
+            local.expanded.delete(key);
+        } else {
+            local.expanded.add(key);
+        }
+
+        refreshSidebar();
+    }
+
+    /** 只重绘侧边栏，并保留搜索框的焦点与光标位置。 */
+    function refreshSidebar() {
+        if (window.Harness.state.view !== 'tools') {
+            return;
+        }
+
+        const active = document.activeElement;
+        const focused = !!active && active.id === 'toolsSearch';
+        const caret = focused ? active.selectionStart : 0;
+
+        window.Harness.renderSidebar();
+
+        if (focused) {
+            const input = document.getElementById('toolsSearch');
+
+            if (input) {
+                input.focus();
+
+                try {
+                    input.setSelectionRange(caret, caret);
+                } catch (error) {
+                }
+            }
+        }
+    }
+
     // ==================================================================
     // 侧边栏
     // ==================================================================
@@ -106,10 +182,12 @@
             return;
         }
 
-        // 工作区换了：缓存目录立刻作废
+        // 工作区换了：缓存目录立刻作废，树的折叠状态也回到默认
         if (local.data && local.data.workspace !== state.workspace.path) {
             local.data = null;
             local.selected = null;
+            local.expanded.clear();
+            local.expandedReady = false;
         }
 
         load(false);
@@ -127,13 +205,14 @@
 
         const search = el('input', {
             type: 'search',
+            id: 'toolsSearch',
             placeholder: '搜索工具名 / 说明…',
             value: local.query
         });
 
         search.addEventListener('input', function () {
             local.query = search.value;
-            window.Harness.renderSidebar();
+            refreshSidebar();
         });
 
         host.appendChild(el('div', { class: 'search-box' }, [search]));
@@ -147,28 +226,13 @@
         } else if (!local.data) {
             content.appendChild(el('p', { class: 'sidebar-note', text: '尚未加载工具目录' }));
         } else {
-            const items = filtered();
-            const groups = local.data.groups || [];
             const ask = isAskMode();
-            let rendered = 0;
 
-            groups.forEach(function (group) {
-                const inGroup = items.filter(function (tool) { return tool.category === group; });
-
-                if (inGroup.length === 0) {
-                    return;
-                }
-
-                content.appendChild(el('div', { class: 'group-caption', text: group }));
-
-                inGroup.forEach(function (tool) {
-                    rendered += 1;
-                    content.appendChild(renderRow(tool, ask));
-                });
-            });
-
-            if (rendered === 0) {
-                content.appendChild(el('p', { class: 'sidebar-note', text: '没有匹配的工具' }));
+            if (local.query.trim()) {
+                appendSearchResults(content, ask);
+            } else {
+                ensureExpanded();
+                appendTree(content, ask);
             }
         }
 
@@ -183,28 +247,144 @@
         }
     }
 
-    function renderRow(tool, ask) {
+    // ==================================================================
+    // 工具树
+    // ==================================================================
+
+    function appendTree(host, ask) {
+        const all = tools();
+        let rendered = 0;
+
+        SOURCES.forEach(function (source) {
+            const items = all.filter(function (tool) { return normalSource(tool.source) === source.key; });
+
+            if (items.length === 0) {
+                return;
+            }
+
+            const key = 'src:' + source.key;
+            const open = local.expanded.has(key);
+
+            host.appendChild(groupRow(0, key, open, source.label, enabledCount(items) + ' / ' + items.length + ' 启用'));
+            rendered += 1;
+
+            if (!open) {
+                return;
+            }
+
+            const categories = (local.data.groups || []).filter(function (name) {
+                return items.some(function (tool) { return tool.category === name; });
+            });
+
+            categories.forEach(function (name) {
+                const leaves = items.filter(function (tool) { return tool.category === name; });
+
+                if (leaves.length === 0) {
+                    return;
+                }
+
+                const childKey = key + '|cat:' + name;
+                const childOpen = local.expanded.has(childKey);
+
+                host.appendChild(groupRow(1, childKey, childOpen, name, leaves.length + ' 个函数'));
+
+                if (!childOpen) {
+                    return;
+                }
+
+                leaves.forEach(function (tool) {
+                    host.appendChild(toolRow(tool, 2, ask));
+                });
+            });
+        });
+
+        if (rendered === 0) {
+            host.appendChild(el('p', { class: 'sidebar-note', text: '工具目录为空' }));
+        }
+    }
+
+    function groupRow(depth, key, open, label, meta) {
+        return el('div', {
+            class: 'tree-row tree-group',
+            title: label,
+            style: { paddingLeft: (depth * 14 + 6) + 'px' },
+            onclick: function () { toggleGroup(key); }
+        }, [
+            el('span', { class: 'tree-chevron', text: open ? '▾' : '▸' }),
+            el('span', { class: 'ext-badge' + (depth === 0 ? ' dir' : ''), text: depth === 0 ? 'DIR' : 'CAT' }),
+            el('span', { class: 'tree-name', text: label }),
+            el('span', { class: 'tree-meta', text: meta })
+        ]);
+    }
+
+    function toolRow(tool, depth, ask) {
         const active = local.selected === tool.name;
+        const disabled = !tool.enabled;
+        const askBlocked = ask && !tool.readonlySafe;
+        let metaClass = 'tree-meta';
+        let metaText = (tool.parameters || []).length + ' 参数';
+
+        if (disabled) {
+            metaClass = 'tree-meta warn';
+            metaText = '已禁用';
+        } else if (askBlocked) {
+            metaClass = 'tree-meta err';
+            metaText = '问答不可用';
+        }
 
         return el('div', {
-            class: 'list-item' + (active ? ' active' : ''),
+            class: 'tree-row' + (active ? ' active' : ''),
             title: tool.summary || tool.name,
+            style: { paddingLeft: (depth * 14 + 6) + 'px' },
             onclick: function () {
                 local.selected = tool.name;
                 window.Harness.render();
             }
         }, [
-            el('div', { class: 'list-item-main' }, [
-                el('span', { class: 'list-item-title', text: tool.name }),
-                tool.enabled ? null : el('span', { class: 'chip chip-warn', text: '已禁用' }),
-                ask && !tool.readonlySafe ? el('span', { class: 'chip chip-err', text: '问答不可用' }) : null,
-                tool.destructive && tool.enabled ? el('span', { class: 'chip', text: '写/执行' }) : null
-            ]),
-            el('div', { class: 'list-item-meta' }, [
-                el('span', { text: tool.source === 'sandbox' ? '沙盒' : tool.source === 'skill' ? '技能' : '工作台' }),
-                el('span', { text: (tool.parameters || []).length + ' 个参数' })
-            ])
+            el('span', { class: 'tree-chevron' }),
+            el('span', { class: 'ext-badge' + (disabled ? ' dim' : ''), text: 'FN' }),
+            el('span', { class: 'tree-name', text: tool.name }),
+            el('span', { class: metaClass, text: metaText })
         ]);
+    }
+
+    function appendSearchResults(host, ask) {
+        const items = filtered();
+
+        if (items.length === 0) {
+            host.appendChild(el('p', { class: 'sidebar-note', text: '没有匹配的工具' }));
+            return;
+        }
+
+        items.forEach(function (tool) {
+            const active = local.selected === tool.name;
+            const disabled = !tool.enabled;
+            const askBlocked = ask && !tool.readonlySafe;
+            let metaClass = 'tree-meta';
+            let metaText = sourceLabel(tool.source) + ' / ' + (tool.category || '');
+
+            if (disabled) {
+                metaClass = 'tree-meta warn';
+                metaText = '已禁用';
+            } else if (askBlocked) {
+                metaClass = 'tree-meta err';
+                metaText = '问答不可用';
+            }
+
+            host.appendChild(el('div', {
+                class: 'tree-row' + (active ? ' active' : ''),
+                title: tool.summary || tool.name,
+                style: { paddingLeft: '6px' },
+                onclick: function () {
+                    local.selected = tool.name;
+                    window.Harness.render();
+                }
+            }, [
+                el('span', { class: 'ext-badge' + (disabled ? ' dim' : ''), text: 'FN' }),
+                el('span', { class: 'tree-name', text: tool.name }),
+                el('span', { class: metaClass, text: metaText })
+            ]));
+        });
     }
 
     // ==================================================================
@@ -339,11 +519,17 @@
 
     function toggle(name, enabled) {
         const H = window.Harness;
+        const tool = find(name);
 
         H.call('tool.set', { name: name, enabled: enabled })
             .then(function (result) {
                 H.toast((enabled ? '已启用 ' : '已禁用 ') + name + (result.applied ? '，下一轮生效' : '，本轮结束后生效'), 'ok');
-                local.data = null;
+
+                // 就地更新，保持树的展开状态与右侧详情不闪回
+                if (tool) {
+                    tool.enabled = result.enabled;
+                }
+
                 return H.refresh();
             })
             .then(function () { load(true); })
@@ -363,7 +549,8 @@
 
     function handleEvent(name, payload) {
         if (name === 'app.status' && payload && payload.reason === 'tool.changed') {
-            invalidate();
+            // 保持树的展开状态：只重新拉一次目录，不重置成空缓存
+            load(true);
         }
 
         return false;

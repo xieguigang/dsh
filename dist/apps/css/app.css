@@ -193,13 +193,18 @@
     position: relative;
     display: flex;
     flex-direction: column;
+    /* grid 子项默认 min-height:auto 会被内容撑高：一旦文件很多，
+       侧边栏就比工作区还高，溢出部分被 body 的 overflow:hidden 裁掉，
+       表现为「没有滚动条、下面的文件看不见」。钉死最小高度后，
+       flex:1 的 .sidebar-content 才会真正获得剩余高度并出现滚动条。 */
+    min-height: 0;
     min-width: 0;
     background: var(--bg-sidebar);
     border-right: 1px solid var(--border);
 }
 
 .sidebar-body {
-    flex: 1;
+    flex: 1 1 0;
     min-height: 0;
     overflow: hidden;
     display: flex;
@@ -252,6 +257,30 @@
     min-height: 0;
     overflow: auto;
     padding: 0 6px 10px;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #c6c6c6 transparent;
+}
+
+/* WebView2（Chromium）下显式画细滚动条：默认的浮层滚动条在长文件列表里几乎看不见 */
+.sidebar-content::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+
+.sidebar-content::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.sidebar-content::-webkit-scrollbar-thumb {
+    background-color: #c9c9c9;
+    border: 3px solid transparent;
+    background-clip: content-box;
+    border-radius: 6px;
+}
+
+.sidebar-content::-webkit-scrollbar-thumb:hover {
+    background-color: #a9a9a9;
 }
 
 .sidebar-note {
@@ -501,7 +530,9 @@
 }
 
 .chat-column {
-    max-width: 860px;
+    /* 对话区宽度跟随容器：占可用宽度的 85%，居中留出两侧呼吸空间 */
+    width: 85%;
+    max-width: 85%;
     margin: 0 auto;
     padding: 0 20px;
     display: flex;
@@ -741,7 +772,8 @@
 }
 
 .composer-inner {
-    max-width: 860px;
+    width: 85%;
+    max-width: 85%;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -1237,7 +1269,9 @@ dl.kv dd { margin: 0; word-break: break-all; }
     font-size: var(--font-size);
     line-height: 1.7;
     color: var(--fg);
-    max-width: 82ch;
+    /* 正文不再固定 82ch：宽度跟随会话容器（85%），
+       表格 / 代码块 / 长段落才能用满可用宽度，不会显得拥挤 */
+    max-width: 100%;
 }
 
 .markdown h1 { font-size: 17px; margin: 16px 0 8px; }
@@ -1395,6 +1429,23 @@ dl.kv dd { margin: 0; word-break: break-all; }
     flex: 0 0 auto;
     font-size: var(--font-size-xs);
     color: var(--fg-faint);
+}
+
+.tree-meta.warn { color: var(--warn); }
+.tree-meta.err { color: var(--err); }
+.tree-meta.ok { color: var(--ok); }
+
+/* 工具树：分组行稍作区分，叶子行沿用文件树的样式 */
+.tree-row.tree-group .tree-name {
+    font-weight: 600;
+}
+
+.tree-row.tree-group {
+    background: rgba(0, 0, 0, 0.015);
+}
+
+.ext-badge.dim {
+    opacity: 0.45;
 }
 
 .tree-hint {
@@ -1771,7 +1822,8 @@ dl.kv dd { margin: 0; word-break: break-all; }
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--bg-subtle);
-    max-width: 860px;
+    width: 85%;
+    max-width: 85%;
     margin: 0 auto 8px;
     max-height: 190px;
     display: flex;
