@@ -1771,7 +1771,8 @@ dl.kv dd { margin: 0; word-break: break-all; }
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--bg-subtle);
-    margin: 0 0 8px;
+    max-width: 860px;
+    margin: 0 auto 8px;
     max-height: 190px;
     display: flex;
     flex-direction: column;

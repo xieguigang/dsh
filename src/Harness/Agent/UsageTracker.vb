@@ -213,6 +213,11 @@ Public Class UsageTracker
     ''' <summary>供 <c>Stats()</c> 使用的轻量摘要（累计 + 本轮 + 上轮）。</summary>
     Public Function Summary(client As LLMClient) As JsonObject
         SyncLock _sync
+            ' JsonNode 只能挂在一个父节点下：每次返回都要深拷贝，
+            ' 否则第二次 Stats() 会把同一个节点再挂一次并抛异常
+            Dim lastTurnCopy As JsonNode = If(_lastTurn Is Nothing, Nothing, _lastTurn.DeepClone())
+            Dim lastRoundCopy As JsonNode = If(_lastRound Is Nothing, Nothing, _lastRound.DeepClone())
+
             Dim node As JsonObject = BridgeProtocol.J(
                 "promptTokens", If(client Is Nothing, 0L, client.prompt_tokens),
                 "completionTokens", If(client Is Nothing, 0L, client.completion_tokens),
@@ -222,8 +227,8 @@ Public Class UsageTracker
                 "cacheSupported", If(client Is Nothing, False, client.cache_supported),
                 "contextTokens", If(client Is Nothing, 0, client.context_tokens),
                 "maxContextTokens", If(client Is Nothing, 0, client.max_context_tokens),
-                "lastTurn", _lastTurn,
-                "lastRound", _lastRound)
+                "lastTurn", lastTurnCopy,
+                "lastRound", lastRoundCopy)
 
             Return node
         End SyncLock

@@ -902,6 +902,11 @@ Public Class AgentSession
         Return o
     End Function
 
+    ''' <summary>供页面「用量」抽屉使用的用量摘要（独立节点，可安全嵌套）。</summary>
+    Public Function UsageSummary() As JsonObject
+        Return _usage.Summary(_client)
+    End Function
+
     ''' <summary>逐请求的 token 用量明细（最近 <paramref name="max"/> 条）。</summary>
     Public Function UsageHistory(Optional max As Integer = 50) As JsonArray
         Return UsageTracker.History(_client, max)

@@ -175,16 +175,20 @@ Public Class PlanState
                 Continue For
             End If
 
-            Dim text As String = Nothing
+            Dim scalar As JsonValue = TryCast(entry, JsonValue)
 
-            If entry.AsValue().TryGetValue(text) Then
-                Call result.Add(New TodoItem With {
-                    .Id = $"t{index + 1}",
-                    .Title = text,
-                    .Status = TodoStatusPending
-                })
+            If scalar IsNot Nothing Then
+                Dim text As String = Nothing
 
-                Continue For
+                If scalar.TryGetValue(text) Then
+                    Call result.Add(New TodoItem With {
+                        .Id = $"t{index + 1}",
+                        .Title = text,
+                        .Status = TodoStatusPending
+                    })
+
+                    Continue For
+                End If
             End If
 
             Dim item As JsonObject = TryCast(entry, JsonObject)
@@ -239,8 +243,9 @@ Public Class PlanState
         End If
 
         Dim text As String = Nothing
+        Dim scalar As JsonValue = TryCast(value, JsonValue)
 
-        If value.AsValue().TryGetValue(text) Then
+        If scalar IsNot Nothing AndAlso scalar.TryGetValue(text) Then
             Return text
         End If
 

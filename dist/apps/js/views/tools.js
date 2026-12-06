@@ -106,6 +106,12 @@
             return;
         }
 
+        // 工作区换了：缓存目录立刻作废
+        if (local.data && local.data.workspace !== state.workspace.path) {
+            local.data = null;
+            local.selected = null;
+        }
+
         load(false);
 
         host.appendChild(el('div', { class: 'sidebar-header' }, [

@@ -228,7 +228,7 @@ Public Module SessionCommands
                         "id", item.id,
                         "sessionId", item.sessionId,
                         "plan", item.plan,
-                        "todos", item.todos,
+                        "todos", If(item.todos Is Nothing, Nothing, item.todos.DeepClone()),
                         "expiresAt", item.expiresAt,
                         "timeoutMs", item.timeoutMs))
                 Next
@@ -263,7 +263,7 @@ Public Module SessionCommands
                 For Each item In context.Questions.Pending()
                     Call items.Add(BridgeProtocol.J(
                         "id", item.id,
-                        "questions", item.questions,
+                        "questions", If(item.questions Is Nothing, Nothing, item.questions.DeepClone()),
                         "expiresAt", item.expiresAt,
                         "timeoutMs", item.timeoutMs))
                 Next
@@ -296,17 +296,11 @@ Public Module SessionCommands
                 End If
 
                 Dim max As Integer = BridgeProtocol.Int(args, "max", 50)
-                Dim stats As JsonObject = context.Current.Stats()
-                Dim summary As JsonNode = Nothing
-
-                If stats.TryGetPropertyValue("usage", summary) AndAlso summary Is Nothing Then
-                    summary = New JsonObject()
-                End If
 
                 Return BridgeProtocol.Ok(BridgeProtocol.J(
                     "history", context.Current.UsageHistory(max),
-                    "usage", summary,
-                    "stats", stats))
+                    "usage", context.Current.UsageSummary(),
+                    "stats", context.Current.Stats()))
             End Function)
 
         Call router.Register("session.usage.reset",
@@ -374,8 +368,9 @@ Public Module SessionCommands
             End If
 
             Dim text As String
+            Dim scalar As JsonValue = TryCast(pair.Value, JsonValue)
 
-            If pair.Value.AsValue().TryGetValue(text) Then
+            If scalar IsNot Nothing AndAlso scalar.TryGetValue(text) Then
                 result(pair.Key) = If(text, "")
             End If
         Next

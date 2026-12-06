@@ -1164,6 +1164,8 @@
         renderEditor: renderEditor,
         handleEvent: handleEvent,
         isLive: function () { return live.active; },
+        reset: function () { closeUsageDrawer(); },
+        closeDrawer: closeUsageDrawer,
         resetLive: function () {
             live.active = false;
             live.think = '';

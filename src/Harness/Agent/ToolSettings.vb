@@ -162,8 +162,9 @@ Public Class ToolSettings
                     End If
 
                     Dim name As String
+                    Dim scalar As JsonValue = TryCast(node, JsonValue)
 
-                    If node.AsValue().TryGetValue(name) AndAlso Not String.IsNullOrWhiteSpace(name) Then
+                    If scalar IsNot Nothing AndAlso scalar.TryGetValue(name) AndAlso Not String.IsNullOrWhiteSpace(name) Then
                         Call _disabled.Add(name.Trim())
                     End If
                 Next

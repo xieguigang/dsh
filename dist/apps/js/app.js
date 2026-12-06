@@ -301,6 +301,13 @@
             return;
         }
 
+        // 离开当前视图前，让它关掉自己开着的浮层（例如会话视图的用量抽屉）
+        const current = window.HarnessViews[state.view];
+
+        if (current && current.closeDrawer) {
+            current.closeDrawer();
+        }
+
         state.view = name;
 
         // 视图可选的 reset()：进入视图前清掉一次性的筛选/选中状态
