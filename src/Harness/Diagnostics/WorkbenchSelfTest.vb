@@ -122,6 +122,14 @@ Public Module WorkbenchSelfTest
 
         Call RunSection("9. 工作区文件浏览与产物", Sub() TestWorkspaceFiles(workspace))
 
+        Call RunSection("10. 工具目录与启用集合", Sub() TestToolCatalog(workspace))
+
+        Call RunSection("11. 沙盒工具注册白名单", Sub() TestSandboxRegistration(workspace))
+
+        Call RunSection("12. 计划 / 待办 / 用量", Sub() TestPlanAndUsage())
+
+        Call RunSection("13. 会话装配与模式", Sub() TestAgentWiring(workspace, catalog))
+
         Call Section("结论")
         Call _report.AppendLine($"- 断言：{_checks} 条，失败 {_failures} 条")
         Call _report.AppendLine($"- DebugAudit 记录的失败计数：{DebugAudit.FailureCount}")
@@ -168,6 +176,7 @@ Public Module WorkbenchSelfTest
             "js\views\skills.js",
             "js\views\logs.js",
             "js\views\settings.js",
+            "js\views\tools.js",
             "js\views\files.js",
             "js\preview\vendor.js",
             "js\preview\preview.js"
@@ -945,6 +954,202 @@ Public Module WorkbenchSelfTest
         Call Console.WriteLine("== " & title & " ==")
         Call _report.AppendLine("## " & title)
         Call _report.AppendLine()
+    End Sub
+
+    ' ========================================================================
+    ' 10. 工具目录与启用集合
+    ' ========================================================================
+
+    Private Sub TestToolCatalog(workspace As String)
+        Dim all As List(Of ToolDescriptor) = ToolCatalog.All()
+
+        Call Check("tool catalog has entries", all.Count >= 20, all.Count & " tools")
+
+        Dim names As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+
+        For Each item As ToolDescriptor In all
+            Call Check("tool name is unique: " & item.Name, names.Add(item.Name), item.Name)
+            Call Check("tool has description: " & item.Name, Not String.IsNullOrWhiteSpace(item.Summary), item.Name)
+            Call Check("tool has category: " & item.Name, Not String.IsNullOrWhiteSpace(item.Category), item.Name)
+        Next
+
+        Dim readTool As ToolDescriptor = ToolCatalog.Find("read")
+
+        Call Check("catalog finds read", readTool IsNot Nothing, Nothing)
+
+        If readTool IsNot Nothing Then
+            Call Check("read is a sandbox tool", readTool.Source = ToolCatalog.SourceSandbox, readTool.Source)
+            Call Check("read is readonly safe", readTool.ReadonlySafe, Nothing)
+            Call Check("read has parameters", readTool.Parameters.Count > 0, readTool.Parameters.Count & " params")
+            Call Check("read file_path is required",
+                       readTool.Parameters.Any(Function(p As ToolParameter) p.Name = "file_path" AndAlso p.Required),
+                       Nothing)
+        End If
+
+        Call Check("create_skill appears once",
+                   all.Where(Function(t As ToolDescriptor) t.Name = "create_skill").Count() = 1,
+                   Nothing)
+        Call Check("submit_plan is plan only", ToolCatalog.IsPlanTool("submit_plan"), Nothing)
+        Call Check("work mode parse", WorkModes.Parse("Plan") = WorkMode.Plan, Nothing)
+        Call Check("work mode parse fallback", WorkModes.Parse("nonsense") = WorkMode.Standard, Nothing)
+
+        Dim settings As New ToolSettings(workspace)
+
+        Call Check("default enables read", settings.IsEnabled("read"), Nothing)
+        Call Check("default enables job_list", settings.IsEnabled("job_list"), Nothing)
+        Call Check("default disables write", Not settings.IsEnabled("write"), Nothing)
+        Call Check("default disables shell", Not settings.IsEnabled("shell"), Nothing)
+        Call Check("default disables web_fetch", Not settings.IsEnabled("web_fetch"), Nothing)
+        Call Check("tools.json written", IO.File.Exists(settings.Path), settings.Path)
+
+        Call Check("enable write", settings.SetEnabled("write", True), Nothing)
+
+        Dim reloaded As New ToolSettings(workspace)
+
+        Call Check("enable write persists", reloaded.IsEnabled("write"), Nothing)
+
+        Call settings.SetEnabled("write", False)
+
+        Dim askSet As HashSet(Of String) = settings.EffectiveEnabled(WorkMode.Ask)
+
+        Call Check("ask mode keeps read", askSet.Contains("read"), Nothing)
+        Call Check("ask mode drops write", Not askSet.Contains("write"), Nothing)
+        Call Check("ask mode drops ask_user_question", Not askSet.Contains("ask_user_question"), Nothing)
+        Call Check("ask mode drops plan tools", Not askSet.Contains("submit_plan"), Nothing)
+
+        Dim planSet As HashSet(Of String) = settings.EffectiveEnabled(WorkMode.Plan)
+
+        Call Check("plan mode adds ask_user_question", planSet.Contains("ask_user_question"), Nothing)
+        Call Check("plan mode adds submit_plan", planSet.Contains("submit_plan"), Nothing)
+
+        Dim standardSet As HashSet(Of String) = settings.EffectiveEnabled(WorkMode.Standard)
+
+        Call Check("standard mode hides plan tools", Not standardSet.Contains("submit_plan"), Nothing)
+    End Sub
+
+    ' ========================================================================
+    ' 11. 沙盒工具注册白名单
+    ' ========================================================================
+
+    Private Sub TestSandboxRegistration(workspace As String)
+        Dim probe As String = IO.Path.Combine(workspace, "tool-probe.txt")
+
+        Call IO.File.WriteAllText(probe, "line-1" & vbCrLf & "line-2", New UTF8Encoding(False))
+
+        Dim client As New LLMClient(New OllamaProvider(), "selftest-model")
+        Dim box As New Sandbox(workspace, SecurityPolicy.FullControls)
+
+        Try
+            Call box.RegisterTo(client, New String() {"read", "ls"})
+
+            Dim names As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+
+            If client.tools IsNot Nothing Then
+                For Each tool In client.tools
+                    If tool IsNot Nothing AndAlso tool.function IsNot Nothing Then
+                        Call names.Add(tool.function.name)
+                    End If
+                Next
+            End If
+
+            Call Check("whitelist registers read", names.Contains("read"), Nothing)
+            Call Check("whitelist registers ls", names.Contains("ls"), Nothing)
+            Call Check("whitelist skips write", Not names.Contains("write"), Nothing)
+            Call Check("whitelist skips shell", Not names.Contains("shell"), Nothing)
+            Call Check("whitelist schema count", names.Count = 2, names.Count & " tools")
+        Finally
+            Call box.CloseToolLog()
+            Call box.CloseMcpServers()
+            Call client.Dispose()
+        End Try
+    End Sub
+
+    ' ========================================================================
+    ' 12. 计划 / 待办 / 用量
+    ' ========================================================================
+
+    Private Sub TestPlanAndUsage()
+        Dim todos As List(Of TodoItem) = PlanState.ParseTodos("[{""id"":""t1"",""title"":""read the file"",""status"":""done""}]")
+
+        Call Check("parse todos", todos.Count = 1, Nothing)
+        Call Check("todo status normalized", todos(0).Status = PlanState.TodoStatusDone, Nothing)
+        Call Check("todo title kept", todos(0).Title = "read the file", Nothing)
+
+        Dim state As New PlanState With {
+            .Plan = "# plan",
+            .Todos = todos,
+            .Status = PlanState.PlanStatusApproved
+        }
+
+        Dim node As JsonObject = state.ToJson()
+
+        Call Check("plan json has todos", node("todos") IsNot Nothing, Nothing)
+        Call Check("plan completed count", state.CompletedCount() = 1, Nothing)
+        Call Check("plan all completed", state.AllCompleted(), Nothing)
+
+        Call Check("estimate tokens ascii", UsageTracker.EstimateTokens("hello world") > 0, Nothing)
+        Call Check("estimate tokens cjk", UsageTracker.EstimateTokens("中文") = 2, Nothing)
+        Call Check("estimate tokens empty", UsageTracker.EstimateTokens("") = 0, Nothing)
+    End Sub
+
+    ' ========================================================================
+    ' 13. 会话装配与模式
+    ' ========================================================================
+
+    Private Sub TestAgentWiring(workspace As String, catalog As SkillCatalog)
+        If catalog Is Nothing Then
+            Call Check("agent wiring skipped", True, "the skill catalog is unavailable")
+
+            Return
+        End If
+
+        Dim store As New SessionStore(workspace)
+        Dim meta As SessionMeta = store.Create("selftest-wiring", SecurityPolicy.FullControls)
+        Dim sink As Action(Of String, Object) =
+            Sub(name As String, payload As Object)
+                ' 无头自检不转发事件
+            End Sub
+        Dim broker As New PermissionBroker(sink, Function() False)
+        Dim config As New LLMConfig With {.provider = "ollama", .model = "selftest-model"}
+        Dim session As New AgentSession(store, meta, SecurityPolicy.FullControls, config, "selftest.ini", catalog,
+                                        sink, broker)
+
+        Try
+            Call Check("agent session builds", session.EnsureBuilt(), session.BuildError)
+
+            If Not String.IsNullOrEmpty(session.BuildError) Then
+                Return
+            End If
+
+            Dim names As String() = session.EffectiveToolNames()
+
+            Call Check("standard session registers read", names.Contains("read"), Nothing)
+            Call Check("standard session registers grep", names.Contains("grep"), Nothing)
+            Call Check("standard session exposes ask_user_question", names.Contains("ask_user_question"), Nothing)
+            Call Check("standard session hides shell by default", Not names.Contains("shell"), Nothing)
+            Call Check("standard session hides plan tools", Not names.Contains("submit_plan"), Nothing)
+            Call Check("standard session keeps skill tools", names.Contains("list_skills"), Nothing)
+            Call Check("standard session keeps create_skill", names.Contains("create_skill"), Nothing)
+
+            Call Check("session summary reports tools", session.Stats()("toolsEnabled") IsNot Nothing, Nothing)
+
+            Call session.SetMode(WorkMode.Plan)
+
+            Call Check("plan session builds", String.IsNullOrEmpty(session.BuildError), session.BuildError)
+            Call Check("plan session registers submit_plan", session.EffectiveToolNames().Contains("submit_plan"), Nothing)
+            Call Check("plan session registers update_todos", session.EffectiveToolNames().Contains("update_todos"), Nothing)
+
+            Call session.SetMode(WorkMode.Ask)
+
+            Call Check("ask session builds", String.IsNullOrEmpty(session.BuildError), session.BuildError)
+            Call Check("ask session is readonly", session.EffectiveSecurity = SecurityPolicy.[Readonly], session.EffectiveSecurity.ToString())
+            Call Check("ask session keeps read", session.EffectiveToolNames().Contains("read"), Nothing)
+            Call Check("ask session drops write", Not session.EffectiveToolNames().Contains("write"), Nothing)
+            Call Check("ask session drops ask_user_question", Not session.EffectiveToolNames().Contains("ask_user_question"), Nothing)
+            Call Check("ask session drops plan tools", Not session.EffectiveToolNames().Contains("submit_plan"), Nothing)
+        Finally
+            Call session.Close()
+        End Try
     End Sub
 
     ''' <summary>跑一个小节；小节内部抛异常时记一条失败，而不是中断整份报告。</summary>
