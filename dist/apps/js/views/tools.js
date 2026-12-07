@@ -303,6 +303,19 @@
         }
     }
 
+    /** 分组一律用文件夹素材图标，工具函数用源码素材图标。 */
+    const FOLDER_ICON_URL = '/assets/icons8-file-explorer-new-96.png';
+    const FUNCTION_ICON_URL = '/assets/icons8-source-code-96.png';
+
+    function treeIcon(url, dim) {
+        return el('img', {
+            class: 'tree-icon' + (dim ? ' dim' : ''),
+            src: url,
+            alt: '',
+            draggable: 'false'
+        });
+    }
+
     function groupRow(depth, key, open, label, meta) {
         return el('div', {
             class: 'tree-row tree-group',
@@ -311,7 +324,7 @@
             onclick: function () { toggleGroup(key); }
         }, [
             el('span', { class: 'tree-chevron', text: open ? '▾' : '▸' }),
-            el('span', { class: 'ext-badge' + (depth === 0 ? ' dir' : ''), text: depth === 0 ? 'DIR' : 'CAT' }),
+            treeIcon(FOLDER_ICON_URL, false),
             el('span', { class: 'tree-name', text: label }),
             el('span', { class: 'tree-meta', text: meta })
         ]);
@@ -342,7 +355,7 @@
             }
         }, [
             el('span', { class: 'tree-chevron' }),
-            el('span', { class: 'ext-badge' + (disabled ? ' dim' : ''), text: 'FN' }),
+            treeIcon(FUNCTION_ICON_URL, disabled),
             el('span', { class: 'tree-name', text: tool.name }),
             el('span', { class: metaClass, text: metaText })
         ]);
@@ -380,7 +393,7 @@
                     window.Harness.render();
                 }
             }, [
-                el('span', { class: 'ext-badge' + (disabled ? ' dim' : ''), text: 'FN' }),
+                treeIcon(FUNCTION_ICON_URL, disabled),
                 el('span', { class: 'tree-name', text: tool.name }),
                 el('span', { class: metaClass, text: metaText })
             ]));

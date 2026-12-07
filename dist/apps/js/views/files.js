@@ -163,7 +163,7 @@
             onclick: function () { activate(entry); }
         }, [
             el('span', { class: 'tree-chevron', text: entry.isDir ? (expanded ? '▾' : '▸') : '' }),
-            el('span', { class: 'ext-badge' + (entry.isDir ? ' dir' : ''), text: badgeOf(entry) }),
+            treeIcon(entry),
             el('span', { class: 'tree-name', text: entry.name }),
             el('span', { class: 'tree-meta', text: entry.isDir ? '' : D.fmtBytes(entry.size || 0) })
         ]);
@@ -203,7 +203,7 @@
                 style: { paddingLeft: '6px' },
                 onclick: function () { activate(entry); }
             }, [
-                el('span', { class: 'ext-badge' + (entry.isDir ? ' dir' : ''), text: badgeOf(entry) }),
+                treeIcon(entry),
                 el('span', { class: 'tree-name', text: entry.path })
             ]));
         });
@@ -538,14 +538,31 @@
         return index > 0 ? name.substring(index).toLowerCase() : '';
     }
 
-    function badgeOf(entry) {
+    /** 目录统一用素材图标；文件用宿主从 Windows 文件关联里取出的图标。 */
+    const FOLDER_ICON_URL = '/assets/icons8-file-explorer-new-96.png';
+
+    function treeIcon(entry) {
         if (entry.isDir) {
-            return 'DIR';
+            return el('img', {
+                class: 'tree-icon',
+                src: FOLDER_ICON_URL,
+                alt: '',
+                draggable: 'false'
+            });
         }
 
-        const ext = (entry.ext || extOf(entry.name) || '').replace('.', '');
+        const ext = (entry.ext || extOf(entry.name) || '').replace('.', '').toLowerCase();
 
-        return ext ? ext.substring(0, 4).toUpperCase() : 'FILE';
+        return el('img', {
+            class: 'tree-icon',
+            src: '/__fileicon/' + encodeURIComponent(ext || 'file'),
+            alt: '',
+            draggable: 'false',
+            onerror: function () {
+                // 取不到系统图标时保留占位宽度，避免行内文字跳动
+                this.style.visibility = 'hidden';
+            }
+        });
     }
 
     // ==================================================================

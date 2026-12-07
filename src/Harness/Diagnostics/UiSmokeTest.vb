@@ -390,7 +390,10 @@ Public Module UiSmokeTest
             Dim filesPreview As String = Await EvalAsync(webView, "
                 (() => JSON.stringify({
                     preview: ((document.querySelector('.preview-inner') || {}).textContent || '').slice(0, 200),
-                    badges: document.querySelectorAll('#sidebarBody .ext-badge').length
+                    icons: document.querySelectorAll('#sidebarBody .tree-icon').length,
+                    iconsLoaded: Array.prototype.filter.call(
+                        document.querySelectorAll('#sidebarBody .tree-icon'),
+                        function (img) { return img.naturalWidth > 0; }).length
                 }))()")
 
             Dim filesPreviewInfo As JsonNode = JsonNode.Parse(If(filesPreview, "null"))
@@ -399,9 +402,12 @@ Public Module UiSmokeTest
                               filesPreviewInfo IsNot Nothing AndAlso
                               filesPreviewInfo("preview").ToString().IndexOf("selftest workspace", StringComparison.OrdinalIgnoreCase) >= 0,
                               filesPreview)
-            failures += Check(report, "文件树显示扩展名徽标",
-                              filesPreviewInfo IsNot Nothing AndAlso filesPreviewInfo("badges").GetValue(Of Integer)() > 0,
-                              $"{filesPreviewInfo?("badges")} badges")
+            failures += Check(report, "文件树显示文件图标",
+                              filesPreviewInfo IsNot Nothing AndAlso filesPreviewInfo("icons").GetValue(Of Integer)() > 0,
+                              $"{filesPreviewInfo?("icons")} icons")
+            failures += Check(report, "文件树图标已加载",
+                              filesPreviewInfo IsNot Nothing AndAlso filesPreviewInfo("iconsLoaded").GetValue(Of Integer)() > 0,
+                              $"{filesPreviewInfo?("iconsLoaded")} loaded")
 
             ' 6c. Office 端到端：工作区里若有 xlsx/docx/pptx，就逐个点开看预览
             Dim officeTargets As String = Await EvalAsync(webView, "
@@ -576,6 +582,29 @@ Public Module UiSmokeTest
             failures += Check(report, "批准后脚本执行成功",
                               askInfo IsNot Nothing AndAlso askInfo("okCards").GetValue(Of Integer)() > 0,
                               $"{askInfo?("okCards")} ok / {askInfo?("deniedCards")} denied")
+
+            ' 8. 会话视图的新交互：工具历史折叠、复制按钮、左栏目录
+            Dim replayUi As String = Await EvalAsync(webView, "
+                (() => JSON.stringify({
+                    outline: !!document.getElementById('outlineSection'),
+                    copyButtons: document.querySelectorAll('.msg-copy').length,
+                    toolGroups: document.querySelectorAll('.tool-history').length,
+                    toolGroupsOpen: document.querySelectorAll('.tool-history[open]').length
+                }))()")
+
+            Dim replayInfo As JsonNode = JsonNode.Parse(If(replayUi, "null"))
+
+            failures += Check(report, "左侧栏显示目录分区",
+                              replayInfo IsNot Nothing AndAlso replayInfo("outline").GetValue(Of Boolean)(),
+                              "outlineSection")
+            failures += Check(report, "回答末尾有复制 Markdown 按钮",
+                              replayInfo IsNot Nothing AndAlso replayInfo("copyButtons").GetValue(Of Integer)() > 0,
+                              $"{replayInfo?("copyButtons")} buttons")
+            failures += Check(report, "工具历史按批折叠且默认收起",
+                              replayInfo IsNot Nothing AndAlso
+                              replayInfo("toolGroups").GetValue(Of Integer)() > 0 AndAlso
+                              replayInfo("toolGroupsOpen").GetValue(Of Integer)() = 0,
+                              $"{replayInfo?("toolGroups")} groups / {replayInfo?("toolGroupsOpen")} open")
         Catch ex As Exception
             Call report.AppendLine()
             Call report.AppendLine($"- [FAIL] 冒烟测试异常：{ex.GetType().Name}: {ex.Message}")

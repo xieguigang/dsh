@@ -735,6 +735,29 @@
             return;
         }
 
+        if (name === 'session.title') {
+            if (payload && payload.title) {
+                if (state.session && (!payload.sessionId || payload.sessionId === state.session.sessionId)) {
+                    state.session.title = payload.title;
+                }
+
+                (state.sessions || []).forEach(function (session) {
+                    if (session.id === payload.sessionId) {
+                        session.title = payload.title;
+                    }
+                });
+
+                dom.sessionTitle.textContent = (state.session && state.session.title) || '—';
+                renderChrome();
+
+                if (state.view === 'chat') {
+                    renderSidebar();
+                }
+            }
+
+            return;
+        }
+
         if (name === 'app.status') {
             refresh();
 
@@ -961,6 +984,8 @@
     bridge.on('plan.closed', function (payload) { handleEvent('plan.closed', payload); });
     bridge.on('plan.update', function (payload) { handleEvent('plan.update', payload); });
     bridge.on('todo.update', function (payload) { handleEvent('todo.update', payload); });
+    bridge.on('session.title', function (payload) { handleEvent('session.title', payload); });
+    bridge.on('session.turns.changed', function (payload) { handleEvent('session.turns.changed', payload); });
 
     // 页面可见时轻量校准一次状态（例如宿主在后台写入了新的日志）
     document.addEventListener('visibilitychange', function () {

@@ -45,6 +45,7 @@ Public Class WorkbenchContext
     ReadOnly _catalog As SkillCatalog
     ReadOnly _config As New LlmConfigStore()
     ReadOnly _recent As New List(Of String)()
+    ReadOnly _summarizer As New LlmSummarizer(Function() _config.Load())
 
     Dim _logs As ToolCallLogReader
     Dim _store As SessionStore
@@ -139,6 +140,13 @@ Public Class WorkbenchContext
     Public ReadOnly Property Settings As ToolSettings
         Get
             Return _settings
+        End Get
+    End Property
+
+    ''' <summary>跨会话复用的标题摘要服务（独立于主对话的 LLM 客户端）。</summary>
+    Public ReadOnly Property Summarizer As LlmSummarizer
+        Get
+            Return _summarizer
         End Get
     End Property
 
@@ -337,6 +345,10 @@ Public Class WorkbenchContext
 
         If meta IsNot Nothing AndAlso _current IsNot Nothing AndAlso _current.SessionId = id Then
             _current.Meta.Title = meta.Title
+            _current.Meta.TitleSource = "user"
+
+            ' 同步写回当前运行时持有的 meta 实例：否则并发的回合收尾可能用旧标题覆盖这次改名
+            _store.SaveMeta(_current.Meta)
         End If
 
         Return meta
@@ -540,7 +552,8 @@ Public Class WorkbenchContext
             _broker,
             _settings,
             _questions,
-            _planBroker)
+            _planBroker,
+            _summarizer)
     End Function
 
     Private Sub CloseCurrent()
@@ -631,6 +644,11 @@ Public Class WorkbenchContext
             Call _broker.DenyAll("the workbench is shutting down")
             Call CloseCurrent()
             Call SaveState()
+
+            Try
+                Call _summarizer.Dispose()
+            Catch
+            End Try
         End If
 
         _disposed = True

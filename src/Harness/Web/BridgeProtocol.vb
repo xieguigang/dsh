@@ -62,6 +62,16 @@ Public Module BridgeProtocol
     Public Const EventPlanUpdated As String = "plan.update"
     ''' <summary>待办清单的单项状态变化（payload: <c>todos</c>）。</summary>
     Public Const EventTodo As String = "todo.update"
+    ''' <summary>
+    ''' 后台摘要模型生成了新的会话标题
+    ''' （payload: <c>sessionId, title, titleSource</c>）。页面只需更新标题与侧边栏，不必整页刷新。
+    ''' </summary>
+    Public Const EventSessionTitle As String = "session.title"
+    ''' <summary>
+    ''' 某一回合的 TOC 标题已写入 <c>turns.json</c>
+    ''' （payload: <c>sessionId, turn</c>）；左侧栏目录按需重新拉取。
+    ''' </summary>
+    Public Const EventSessionTurns As String = "session.turns.changed"
 
     ''' <summary>
     ''' 统一序列化选项：忽略空值、不转义中文与斜杠、属性名保持代码中的写法

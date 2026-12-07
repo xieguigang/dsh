@@ -50,6 +50,7 @@ Public Class AppResourceServer
 
     ReadOnly _view As WebView2
     ReadOnly _root As String
+    ReadOnly _assetsRoot As String
     ReadOnly _filter As String = $"*://{VirtualHost}/*"
 
     ''' <summary>
@@ -64,6 +65,15 @@ Public Class AppResourceServer
     ''' <summary>把工作区文件提供给页面的保留前缀（<c>/__file/&lt;relative path&gt;</c>）。</summary>
     Public Const WorkspaceFilePrefix As String = "/__file/"
 
+    ''' <summary>
+    ''' 按扩展名下发系统文件图标的保留前缀（<c>/__fileicon/&lt;extension&gt;</c>）。
+    ''' 图标由 <see cref="ShellFileIcons"/> 从 Windows 文件关联中取出。
+    ''' </summary>
+    Public Const FileIconPrefix As String = "/__fileicon/"
+
+    ''' <summary>把 <c>dist\assets</c> 里的图标等静态素材提供给页面的前缀。</summary>
+    Public Const AssetsPrefix As String = "/assets/"
+
     ''' <summary>单个工作区文件一次下发的上限（字节）。</summary>
     Public Const MaxWorkspaceFileBytes As Long = 32L * 1024 * 1024
 
@@ -77,6 +87,7 @@ Public Class AppResourceServer
 
         _view = view
         _root = NormalizeRoot(appsRoot)
+        _assetsRoot = ResolveAssetsRoot()
         _workspace = workspace
     End Sub
 
@@ -171,6 +182,18 @@ Public Class AppResourceServer
             ' 工作区文件走另一条根目录：必须在下面把路径改写成 '\' 之前分流
             If urlPath.StartsWith(WorkspaceFilePrefix, StringComparison.OrdinalIgnoreCase) Then
                 Call ServeWorkspaceFile(e, urlPath.Substring(WorkspaceFilePrefix.Length))
+                Return
+            End If
+
+            ' 系统文件图标：按扩展名现取，不读工作区
+            If urlPath.StartsWith(FileIconPrefix, StringComparison.OrdinalIgnoreCase) Then
+                Call ServeFileIcon(e, urlPath.Substring(FileIconPrefix.Length))
+                Return
+            End If
+
+            ' 前端素材（dist\assets）走第三条根目录
+            If urlPath.StartsWith(AssetsPrefix, StringComparison.OrdinalIgnoreCase) Then
+                Call ServeAsset(e, urlPath.Substring(AssetsPrefix.Length))
                 Return
             End If
 
@@ -276,6 +299,97 @@ Public Class AppResourceServer
             Call Respond(e, 200, "OK", WorkspaceContentType(Path.GetExtension(fullPath)), bytes)
         Catch ex As Exception
             _lastError = ex.Message
+            Call Respond(e, 500, "Internal Server Error", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message))
+        End Try
+    End Sub
+
+    ''' <summary>
+    ''' 按扩展名下发 Windows 文件关联图标（PNG）。扩展名由页面从文件条目里取，
+    ''' 这里再做一次白名单化（<see cref="ShellFileIcons.Normalize"/>），不会触碰磁盘路径。
+    ''' </summary>
+    Private Sub ServeFileIcon(e As CoreWebView2WebResourceRequestedEventArgs, rawExtension As String)
+        Try
+            Dim png As Byte() = ShellFileIcons.GetIconPng(rawExtension)
+
+            If png Is Nothing OrElse png.Length = 0 Then
+                Call Respond(e, 404, "Not Found", "text/plain; charset=utf-8",
+                             Encoding.UTF8.GetBytes("no icon could be extracted for this extension"))
+
+                Return
+            End If
+
+            Call Respond(e, 200, "OK", "image/png", png, cacheControl:="public, max-age=86400")
+        Catch ex As Exception
+            _lastError = ex.Message
+
+            Call Respond(e, 500, "Internal Server Error", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message))
+        End Try
+    End Sub
+
+    ''' <summary>下发 <c>dist\assets</c> 里的静态素材；只放行图片类型。</summary>
+    Private Sub ServeAsset(e As CoreWebView2WebResourceRequestedEventArgs, rawPath As String)
+        If String.IsNullOrEmpty(_assetsRoot) OrElse Not Directory.Exists(_assetsRoot) Then
+            Call Respond(e, 404, "Not Found", "text/plain; charset=utf-8",
+                         Encoding.UTF8.GetBytes("the assets folder does not exist"))
+
+            Return
+        End If
+
+        Dim relative As String = rawPath.Replace("/"c, "\"c).TrimStart("\"c)
+
+        If String.IsNullOrEmpty(relative) OrElse
+           relative.IndexOf("..", StringComparison.Ordinal) >= 0 OrElse
+           relative.IndexOf(":"c) >= 0 Then
+
+            Call Respond(e, 403, "Forbidden", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("illegal asset path"))
+
+            Return
+        End If
+
+        Dim fullPath As String
+
+        Try
+            fullPath = Path.GetFullPath(Path.Combine(_assetsRoot, relative))
+        Catch ex As Exception
+            Call Respond(e, 403, "Forbidden", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message))
+
+            Return
+        End Try
+
+        If Not fullPath.StartsWith(_assetsRoot & Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) Then
+            Call Respond(e, 403, "Forbidden", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("illegal asset path"))
+
+            Return
+        End If
+
+        If Not IO.File.Exists(fullPath) Then
+            Call Respond(e, 404, "Not Found", "text/plain; charset=utf-8",
+                         Encoding.UTF8.GetBytes($"the asset '{relative}' was not found"))
+
+            Return
+        End If
+
+        Dim extension As String = Path.GetExtension(fullPath).ToLowerInvariant()
+        Dim contentType As String = Nothing
+
+        ' 只允许图片素材，避免把 assets 目录当成任意文件的第二个出口
+        Select Case extension
+            Case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico"
+                If Not MimeTable.TryGetValue(extension, contentType) Then
+                    contentType = "application/octet-stream"
+                End If
+            Case Else
+                Call Respond(e, 415, "Unsupported Media Type", "text/plain; charset=utf-8",
+                             Encoding.UTF8.GetBytes($"'{extension}' is not a servable asset type"))
+
+                Return
+        End Select
+
+        Try
+            Call Respond(e, 200, "OK", contentType, IO.File.ReadAllBytes(fullPath), cacheControl:="public, max-age=3600")
+        Catch ex As Exception
+            _lastError = ex.Message
+
             Call Respond(e, 500, "Internal Server Error", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(ex.Message))
         End Try
     End Sub
@@ -410,7 +524,8 @@ Public Class AppResourceServer
                         statusText As String,
                         contentType As String,
                         body As Byte(),
-                        Optional extraHeaders As String = Nothing)
+                        Optional extraHeaders As String = Nothing,
+                        Optional cacheControl As String = "no-store, no-cache, must-revalidate")
 
         Dim deferral As CoreWebView2Deferral = e.GetDeferral()
 
@@ -419,9 +534,12 @@ Public Class AppResourceServer
             Dim headers As String =
                 $"Content-Type: {contentType}" & vbCrLf &
                 "X-Content-Type-Options: nosniff" & vbCrLf &
-                "Cache-Control: no-store, no-cache, must-revalidate" & vbCrLf &
-                "Pragma: no-cache" & vbCrLf &
+                $"Cache-Control: {cacheControl}" & vbCrLf &
                 "Access-Control-Allow-Origin: *"
+
+            If If(cacheControl, "").StartsWith("no-store", StringComparison.OrdinalIgnoreCase) Then
+                headers &= vbCrLf & "Pragma: no-cache"
+            End If
 
             If Not String.IsNullOrEmpty(extraHeaders) Then
                 headers &= vbCrLf & extraHeaders
@@ -527,6 +645,35 @@ Public Class AppResourceServer
                 Dim full As String = Path.GetFullPath(candidate)
 
                 If IO.File.Exists(Path.Combine(full, "index.html")) Then
+                    Return full
+                End If
+            Catch
+            End Try
+        Next
+
+        Return Path.GetFullPath(candidates(0))
+    End Function
+
+    ''' <summary>
+    ''' 定位前端静态素材目录（图标等）。素材与 <c>apps</c> 平级，位于 <c>dist\assets</c>，
+    ''' 因此候选目录与 <see cref="ResolveAppsRoot"/> 同构，只是把最后一段换成 <c>assets</c>。
+    ''' </summary>
+    ''' <returns>第一个存在的候选目录；都不存在时返回第一候选。</returns>
+    Public Shared Function ResolveAssetsRoot() As String
+        Dim startup As String = App.StartupDirectory
+        Dim candidates As New List(Of String) From {
+            Path.Combine(startup, "assets"),
+            Path.Combine(startup, "..", "assets"),
+            Path.Combine(startup, "..", "..", "dist", "assets"),
+            Path.Combine(startup, "..", "..", "..", "dist", "assets"),
+            Path.Combine(startup, "..", "..", "..", "..", "dist", "assets")
+        }
+
+        For Each candidate As String In candidates
+            Try
+                Dim full As String = Path.GetFullPath(candidate)
+
+                If Directory.Exists(full) Then
                     Return full
                 End If
             Catch

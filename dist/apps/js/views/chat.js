@@ -21,6 +21,13 @@
 
     let pendingRender = null;
 
+    /** 左侧栏目录（TOC）缓存：按会话 id 惰性加载，切换会话时失效。 */
+    const toc = {
+        sessionId: null,
+        turns: [],
+        loading: false
+    };
+
     function policyLabel(policy) {
         switch (policy) {
             case 'Readonly': return '只读';
@@ -48,8 +55,9 @@
 
         const sessions = state.sessions || [];
         const currentId = state.session && state.session.sessionId;
+        const sessionSection = el('div', { class: 'sidebar-section grow' });
 
-        host.appendChild(el('div', { class: 'sidebar-header' }, [
+        sessionSection.appendChild(el('div', { class: 'sidebar-header' }, [
             el('span', { text: '会话 / Sessions' }),
             el('span', { class: 'actions' }, [
                 el('button', {
@@ -101,7 +109,10 @@
             });
         }
 
-        host.appendChild(content);
+        sessionSection.appendChild(content);
+        host.appendChild(sessionSection);
+
+        host.appendChild(renderOutline(state));
 
         if (state.workspace && state.workspace.path) {
             const harness = state.workspace.harness || {};
@@ -115,6 +126,127 @@
                 })
             ]));
         }
+    }
+
+    // ==================================================================
+    // 左侧栏目录（TOC）
+    // ==================================================================
+
+    function renderOutline(state) {
+        const section = el('div', { class: 'sidebar-section outline', id: 'outlineSection' });
+
+        section.appendChild(el('div', { class: 'sidebar-header' }, [
+            el('span', { text: '目录 / Outline' }),
+            el('span', { class: 'actions' }, [
+                el('button', {
+                    class: 'icon-button', title: '重新读取目录',
+                    onclick: function () { loadToc(true); }
+                }, [el('span', { text: '⟳' })])
+            ])
+        ]));
+
+        const content = el('div', { class: 'sidebar-content' });
+
+        if (!state.session || !state.session.sessionId) {
+            content.appendChild(el('p', { class: 'sidebar-note', text: '还没有会话。' }));
+        } else {
+            if (toc.sessionId !== state.session.sessionId) {
+                loadToc(false);
+            }
+
+            if (toc.loading && toc.turns.length === 0) {
+                content.appendChild(el('p', { class: 'sidebar-note', text: '正在读取目录…' }));
+            } else if (toc.turns.length === 0) {
+                content.appendChild(el('p', {
+                    class: 'sidebar-note',
+                    text: '本会话还没有目录。每次回答结束后会自动生成一条。'
+                }));
+            } else {
+                toc.turns.forEach(function (entry) {
+                    content.appendChild(el('div', {
+                        class: 'list-item outline-item',
+                        title: entry.question || entry.title || '',
+                        onclick: function () { scrollToTurn(entry.turn); }
+                    }, [
+                        el('div', { class: 'list-item-main' }, [
+                            el('span', { class: 'outline-turn', text: '第 ' + entry.turn + ' 轮' }),
+                            el('span', { class: 'list-item-title', text: entry.title || '（未命名）' })
+                        ]),
+                        el('div', { class: 'list-item-meta' }, [
+                            el('span', { text: entry.source === 'llm' ? '摘要' : '占位' }),
+                            el('span', { text: D.fmtTime(entry.at) })
+                        ])
+                    ]));
+                });
+            }
+        }
+
+        section.appendChild(content);
+
+        return section;
+    }
+
+    function invalidateToc() {
+        toc.sessionId = null;
+        toc.turns = [];
+        toc.loading = false;
+    }
+
+    function loadToc(force) {
+        const H = window.Harness;
+        const session = H.state.session;
+
+        if (!session || !session.sessionId) {
+            invalidateToc();
+            return;
+        }
+
+        const id = session.sessionId;
+
+        if (!force && toc.sessionId === id) {
+            return;
+        }
+
+        toc.sessionId = id;
+        toc.loading = true;
+
+        H.call('session.turns', { id: id })
+            .then(function (data) {
+                if (toc.sessionId !== id) {
+                    return;
+                }
+
+                toc.turns = (data && data.turns) || [];
+                toc.loading = false;
+
+                if (H.state.view === 'chat') {
+                    H.renderSidebar();
+                }
+            })
+            .catch(function (error) {
+                toc.loading = false;
+                H.fail(error);
+            });
+    }
+
+    /** 点击目录跳到对应回合的用户提问（锚点在 user 气泡的 data-turn 上）。 */
+    function scrollToTurn(turn) {
+        const stream = document.getElementById('chatStream');
+        const target = document.querySelector('#chatColumn [data-turn="' + turn + '"]');
+
+        if (!stream) {
+            return;
+        }
+
+        if (!target) {
+            window.Harness.toast('第 ' + turn + ' 轮的消息已不在当前回放窗口', 'error');
+            return;
+        }
+
+        const rect = target.getBoundingClientRect();
+        const streamRect = stream.getBoundingClientRect();
+
+        stream.scrollTop += rect.top - streamRect.top - 12;
     }
 
     // ==================================================================
@@ -589,8 +721,9 @@
         }
 
         // 工具调用与它的结果在 transcript 里是两条消息（assistant.toolCalls + role=tool），
-        // 这里按 toolCallId 把结果贴回对应的调用卡片
+        // 这里按 toolCallId 把结果贴回对应的调用卡片；每一批工具调用收进一个折叠块。
         const callCards = new Map();
+        const historyGroups = [];
 
         messages.forEach(function (message) {
             if (message && message.role === 'assistant' && (message.toolCalls || []).length > 0) {
@@ -598,19 +731,15 @@
                     column.appendChild(renderAssistantMessage({
                         role: 'assistant',
                         content: message.content,
-                        truncated: message.truncated
+                        think: message.think,
+                        turn: message.turn
                     }));
                 }
 
-                message.toolCalls.forEach(function (call) {
-                    const card = renderCallCard(call);
+                const batch = renderToolBatch(message.toolCalls, callCards);
 
-                    if (call.id) {
-                        callCards.set(call.id, card);
-                    }
-
-                    column.appendChild(card);
-                });
+                historyGroups.push(batch.details);
+                column.appendChild(batch.node);
 
                 return;
             }
@@ -626,6 +755,11 @@
             if (node) {
                 column.appendChild(node);
             }
+        });
+
+        // 所有结果都贴回之后再统计每批的状态，避免中途出现「全部待定」
+        historyGroups.forEach(function (details) {
+            refreshToolHistory(details);
         });
 
         // 乐观渲染：用户消息在 transcript 刷新回来之前就应当可见
@@ -685,7 +819,13 @@
             return renderAssistantMessage(message);
         }
 
-        return el('div', { class: 'msg msg-user' }, [
+        const attrs = { class: 'msg msg-user' };
+
+        if (message.turn) {
+            attrs.dataset = { turn: message.turn };
+        }
+
+        return el('div', attrs, [
             el('div', { class: 'msg-head' }, [el('span', { class: 'msg-role', text: '你' })]),
             el('div', { class: 'msg-body' }, [el('div', { text: message.content || '' })])
         ]);
@@ -693,6 +833,14 @@
 
     function renderAssistantMessage(message) {
         const body = el('div', { class: 'msg-body' });
+
+        // 重启后回放的思维链：默认折叠，点击展开
+        if (message.think) {
+            body.appendChild(el('details', { class: 'think' }, [
+                el('summary', { text: '思考过程 · ' + message.think.length + ' 字' }),
+                el('div', { class: 'think-body', text: message.think })
+            ]));
+        }
 
         if (message.content) {
             body.appendChild(el('div', {
@@ -712,11 +860,26 @@
 
         return el('div', { class: 'msg msg-assistant' }, [
             el('div', { class: 'msg-head' }, [
-                el('span', { class: 'msg-role', text: 'HARNESS' }),
-                message.truncated ? el('span', { class: 'chip chip-warn', text: '已截断' }) : null
+                el('span', { class: 'msg-role', text: 'HARNESS' })
             ]),
-            body
+            body,
+            message.content
+                ? el('div', { class: 'msg-foot' }, [
+                    el('button', {
+                        class: 'btn btn-sm btn-outline msg-copy',
+                        title: '复制这条回答的原始 Markdown 文本',
+                        onclick: function () { copyAnswer(message.content); }
+                    }, ['复制 Markdown'])
+                ])
+                : null
         ]);
+    }
+
+    /** 复制 assistant 的原始 Markdown（不是渲染后的 HTML）。 */
+    function copyAnswer(markdown) {
+        D.copyText(markdown || '').then(function (ok) {
+            window.Harness.toast(ok ? '已复制 Markdown' : '复制失败：剪贴板不可用', ok ? 'ok' : 'error');
+        });
     }
 
     function renderToolResultCard(message) {
@@ -786,6 +949,94 @@
     }
 
     /**
+     * 一批工具调用（一个 assistant.toolCalls 消息）折叠成一个 details。
+     * 默认收起，summary 显示次数、工具名与完成情况。
+     */
+    function renderToolBatch(calls, callCards) {
+        const cards = [];
+        const names = [];
+        const details = el('details', { class: 'tool-history' });
+        const status = el('span', { class: 'tool-history-summary', text: '0 / ' + calls.length + ' 已返回' });
+
+        calls.forEach(function (call) {
+            const card = renderCallCard(call);
+
+            if (call.id) {
+                callCards.set(call.id, card);
+            }
+
+            cards.push(card);
+
+            if (call.name && names.indexOf(call.name) < 0) {
+                names.push(call.name);
+            }
+        });
+
+        details.appendChild(el('summary', {}, [
+            el('span', { class: 'tool-history-title', text: '工具调用 ' + calls.length + ' 次' }),
+            el('span', { class: 'tool-history-names', text: names.slice(0, 8).join(', ') + (names.length > 8 ? ' …' : '') }),
+            el('span', { class: 'spacer' }),
+            status
+        ]));
+
+        details.appendChild(el('div', { class: 'tool-history-body' }, cards));
+
+        return {
+            details: details,
+            node: el('div', { class: 'msg msg-tool msg-tool-batch' }, [details])
+        };
+    }
+
+    /** 根据内部卡片的 status-* class 汇总一批工具调用的完成情况。 */
+    function refreshToolHistory(details) {
+        if (!details) {
+            return;
+        }
+
+        const cards = details.querySelectorAll('.tool-card');
+        const slot = details.querySelector('.tool-history-summary');
+        let ok = 0;
+        let denied = 0;
+        let failed = 0;
+        let pending = 0;
+
+        Array.prototype.forEach.call(cards, function (card) {
+            if (card.classList.contains('status-ok')) {
+                ok += 1;
+            } else if (card.classList.contains('status-denied')) {
+                denied += 1;
+            } else if (card.classList.contains('status-error') || card.classList.contains('status-failed')) {
+                failed += 1;
+            } else {
+                pending += 1;
+            }
+        });
+
+        if (!slot) {
+            return;
+        }
+
+        if (pending === cards.length) {
+            slot.textContent = '0 / ' + cards.length + ' 已返回';
+            return;
+        }
+
+        const parts = [ok + ' / ' + cards.length + ' 成功'];
+
+        if (denied > 0) {
+            parts.push('拒绝 ' + denied);
+        }
+        if (failed > 0) {
+            parts.push('失败 ' + failed);
+        }
+        if (pending > 0) {
+            parts.push('进行中 ' + pending);
+        }
+
+        slot.textContent = parts.join(' · ');
+    }
+
+    /**
      * 由 transcript 里的 function call 还原一张工具卡片：
      * 参数直接展示，结果等 role=tool 的消息到达后由 attachCallResult 贴上来。
      */
@@ -846,6 +1097,8 @@
         }
 
         body.appendChild(el('pre', { class: 'tool-result', text: text }));
+
+        refreshToolHistory(wrapper.closest('.tool-history'));
     }
 
     function renderToolEventCard(tool) {
@@ -941,9 +1194,19 @@
             body.appendChild(el('div', { class: 'muted', text: '等待模型响应…' }));
         }
 
-        live.tools.forEach(function (tool) {
-            body.appendChild(renderToolEventCard(tool));
-        });
+        if (live.tools.length > 0) {
+            const cards = live.tools.map(renderToolEventCard);
+
+            // 直播期间每帧都会重建 DOM，固定 open，避免用户的展开状态被下一帧冲掉
+            body.appendChild(el('details', { class: 'tool-history', open: true }, [
+                el('summary', {}, [
+                    el('span', { class: 'tool-history-title', text: '工具调用 ' + live.tools.length + ' 次' }),
+                    el('span', { class: 'spacer' }),
+                    el('span', { class: 'tool-history-summary', text: '进行中…' })
+                ]),
+                el('div', { class: 'tool-history-body' }, cards)
+            ]));
+        }
 
         scrollToBottom(false);
     }
@@ -1004,6 +1267,7 @@
         const H = window.Harness;
 
         H.call('session.create', {}).then(function (transcript) {
+            invalidateToc();
             H.state.transcript = transcript;
             H.state.optimisticUser = null;
             return H.refresh();
@@ -1019,6 +1283,7 @@
         }
 
         H.call('session.switch', { id: id }).then(function (transcript) {
+            invalidateToc();
             H.state.transcript = transcript;
             H.state.optimisticUser = null;
             return H.refresh();
@@ -1046,7 +1311,10 @@
         }
 
         H.call('session.delete', { id: session.id })
-            .then(function () { return H.reloadTranscript().then(H.refresh); })
+            .then(function () {
+                invalidateToc();
+                return H.reloadTranscript().then(H.refresh);
+            })
             .catch(H.fail);
     }
 
@@ -1116,6 +1384,16 @@
             return true;
         }
 
+        if (name === 'session.turns.changed') {
+            if (payload && payload.sessionId && state.session && payload.sessionId !== state.session.sessionId) {
+                return true;
+            }
+
+            loadToc(true);
+
+            return true;
+        }
+
         if (name === 'llm.state') {
             if (payload && payload.sessionId && state.session && payload.sessionId !== state.session.sessionId) {
                 return true;
@@ -1164,7 +1442,10 @@
         renderEditor: renderEditor,
         handleEvent: handleEvent,
         isLive: function () { return live.active; },
-        reset: function () { closeUsageDrawer(); },
+        reset: function () {
+            invalidateToc();
+            closeUsageDrawer();
+        },
         closeDrawer: closeUsageDrawer,
         resetLive: function () {
             live.active = false;

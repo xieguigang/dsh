@@ -130,6 +130,10 @@ Public Module WorkbenchSelfTest
 
         Call RunSection("13. 会话装配与模式", Sub() TestAgentWiring(workspace, catalog))
 
+        Call RunSection("14. 会话回放与思考链", Sub() TestConversationReplay(workspace, catalog))
+
+        Call RunSection("15. 标题与目录索引", Sub() TestSummaryIndex(workspace))
+
         Call Section("结论")
         Call _report.AppendLine($"- 断言：{_checks} 条，失败 {_failures} 条")
         Call _report.AppendLine($"- DebugAudit 记录的失败计数：{DebugAudit.FailureCount}")
@@ -214,6 +218,37 @@ Public Module WorkbenchSelfTest
 
             Call Check("preview bundle: " & IO.Path.GetFileName(bundle), length > 10000, $"{length} bytes")
         Next
+
+        ' 树形视图的图标：目录/源码图标来自 dist\assets，文件图标来自 Windows 文件关联
+        Dim assets As String = AppResourceServer.ResolveAssetsRoot()
+
+        Call Check("assets root resolved", Directory.Exists(assets), assets)
+
+        For Each name As String In {"icons8-file-explorer-new-96.png", "icons8-source-code-96.png"}
+            Dim path As String = IO.Path.Combine(assets, name)
+            Dim length As Long = If(IO.File.Exists(path), New FileInfo(path).Length, 0)
+
+            Call Check("icon asset: " & name, length > 0, $"{length} bytes")
+        Next
+
+        Dim fileIcon As Byte() = ShellFileIcons.GetIconPng("txt")
+        Dim iconIsPng As Boolean = fileIcon IsNot Nothing AndAlso fileIcon.Length > 8 AndAlso
+                                   fileIcon(0) = &H89 AndAlso fileIcon(1) = &H50 AndAlso
+                                   fileIcon(2) = &H4E AndAlso fileIcon(3) = &H47
+
+        Call Check("shell icon for .txt is a png", iconIsPng,
+                   If(fileIcon Is Nothing, "null", fileIcon.Length & " bytes"))
+
+        Dim genericIcon As Byte() = ShellFileIcons.GetIconPng("")
+
+        Call Check("shell icon fallback is a png",
+                   genericIcon IsNot Nothing AndAlso genericIcon.Length > 8 AndAlso genericIcon(0) = &H89,
+                   If(genericIcon Is Nothing, "null", genericIcon.Length & " bytes"))
+
+        Call Check("icon extension normalization rejects traversal",
+                   ShellFileIcons.Normalize("..\evil") = "", ShellFileIcons.Normalize("..\evil"))
+        Call Check("icon extension normalization keeps txt",
+                   ShellFileIcons.Normalize(".TXT") = "txt", ShellFileIcons.Normalize(".TXT"))
     End Sub
 
     ' ========================================================================
@@ -1150,6 +1185,141 @@ Public Module WorkbenchSelfTest
         Finally
             Call session.Close()
         End Try
+    End Sub
+
+    ' ========================================================================
+    ' 14. 会话回放与思考链
+    ' ========================================================================
+
+    Private Sub TestConversationReplay(workspace As String, catalog As SkillCatalog)
+        If catalog Is Nothing Then
+            Call Check("conversation replay skipped", True, "the skill catalog is unavailable")
+
+            Return
+        End If
+
+        Dim store As New SessionStore(workspace)
+        Dim meta As SessionMeta = store.Create("selftest-replay", SecurityPolicy.FullControls)
+        Dim sink As Action(Of String, Object) =
+            Sub(name As String, payload As Object)
+                ' 无头自检不转发事件
+            End Sub
+        Dim broker As New PermissionBroker(sink, Function() False)
+        Dim config As New LLMConfig With {.provider = "ollama", .model = "selftest-model"}
+        Dim longAnswer As String = New String("x"c, 12000)
+        Dim reasoning As String = "先读目录，再合并章节。"
+
+        Dim first As New AgentSession(store, meta, SecurityPolicy.FullControls, config, "selftest.ini", catalog, sink, broker)
+
+        Try
+            Call Check("replay session builds", first.EnsureBuilt(), first.BuildError)
+
+            If Not String.IsNullOrEmpty(first.BuildError) Then
+                Return
+            End If
+
+            Dim context As ChatContextMemory = first.Client.Context
+
+            Call context.EnqueueAsync(New ChatMessage With {.Role = "user", .Content = "帮我整理文档"}).GetAwaiter().GetResult()
+            Call context.EnqueueAsync(New ChatMessage With {
+                .Role = "assistant",
+                .Content = longAnswer,
+                .Think = reasoning
+            }).GetAwaiter().GetResult()
+
+            Call CheckTranscript(first.Transcript(100), longAnswer.Length, reasoning)
+        Finally
+            Call first.Close()
+        End Try
+
+        ' 重新“启动”：从 messages.json 读回，验证 think 与完整回答都能回放
+        Dim reloaded As New AgentSession(store, meta, SecurityPolicy.FullControls, config, "selftest.ini", catalog, sink, broker)
+
+        Try
+            Call Check("replay session reloads", reloaded.EnsureBuilt(), reloaded.BuildError)
+
+            If String.IsNullOrEmpty(reloaded.BuildError) Then
+                Call CheckTranscript(reloaded.Transcript(100), longAnswer.Length, reasoning)
+            End If
+        Finally
+            Call reloaded.Close()
+        End Try
+    End Sub
+
+    Private Sub CheckTranscript(transcript As JsonObject, expectedLength As Integer, expectedThink As String)
+        Dim messages As JsonArray = TryCast(transcript("messages"), JsonArray)
+
+        Call Check("transcript has two messages", messages IsNot Nothing AndAlso messages.Count = 2,
+                   If(messages Is Nothing, "null", messages.Count & " messages"))
+
+        If messages Is Nothing OrElse messages.Count < 2 Then
+            Return
+        End If
+
+        Dim assistant As JsonObject = TryCast(messages(1), JsonObject)
+
+        If assistant Is Nothing Then
+            Return
+        End If
+
+        Dim contentNode As JsonNode = assistant("content")
+        Dim thinkNode As JsonNode = assistant("think")
+        Dim turnNode As JsonNode = assistant("turn")
+        Dim truncatedNode As JsonNode = assistant("truncated")
+        Dim content As String = If(contentNode Is Nothing, "", contentNode.GetValue(Of String)())
+        Dim think As String = If(thinkNode Is Nothing, "", thinkNode.GetValue(Of String)())
+        Dim turn As Integer = If(turnNode Is Nothing, 0, turnNode.GetValue(Of Integer)())
+        Dim truncated As Boolean = If(truncatedNode Is Nothing, False, truncatedNode.GetValue(Of Boolean)())
+
+        Call Check("assistant answer is complete", content.Length = expectedLength, content.Length & " chars")
+        Call Check("assistant think is replayed", think = expectedThink, think)
+        Call Check("assistant keeps its turn number", turn = 1, turn.ToString())
+        Call Check("assistant is not marked truncated", Not truncated, truncated.ToString())
+    End Sub
+
+    ' ========================================================================
+    ' 15. 标题与目录索引
+    ' ========================================================================
+
+    Private Sub TestSummaryIndex(workspace As String)
+        Dim path As String = IO.Path.Combine(workspace, ".harness", "sessions", "selftest-turns", "turns.json")
+
+        If IO.File.Exists(path) Then
+            Call IO.File.Delete(path)
+        End If
+
+        Call TurnSummaries.Upsert(path, BridgeProtocol.J("turn", 2, "title", "第二"))
+        Call TurnSummaries.Upsert(path, BridgeProtocol.J("turn", 1, "title", "第一"))
+        Call TurnSummaries.Upsert(path, BridgeProtocol.J("turn", 2, "title", "第二改"))
+
+        Dim turns As JsonArray = TurnSummaries.Load(path)
+
+        Call Check("turn summaries upsert", turns.Count = 2, turns.Count & " turns")
+        Call Check("turn summaries are sorted",
+                   turns.Count = 2 AndAlso TurnSummaries.TurnOf(turns(0)) = 1 AndAlso TurnSummaries.TurnOf(turns(1)) = 2,
+                   Nothing)
+        Call Check("turn summary is overwritten",
+                   turns.Count = 2 AndAlso turns(1)("title").GetValue(Of String)() = "第二改",
+                   If(turns.Count = 2, turns(1)("title").GetValue(Of String)(), ""))
+
+        Dim sanitized As String = LlmSummarizer.SanitizeTitle("```" & vbCrLf & "标题：整理文档" & vbCrLf & "```", 50)
+
+        Call Check("sanitize strips fence and label", sanitized = "整理文档", sanitized)
+        Call Check("sanitize clamps to the limit",
+                   LlmSummarizer.SanitizeTitle(New String("字"c, 80), 30).Length = 30,
+                   Nothing)
+        Call Check("sanitize strips quotes",
+                   LlmSummarizer.SanitizeTitle("""整理代码""", 30) = "整理代码",
+                   LlmSummarizer.SanitizeTitle("""整理代码""", 30))
+
+        Dim store As New SessionStore(workspace)
+        Dim meta As SessionMeta = store.Create("selftest-title", SecurityPolicy.FullControls)
+        Call store.Rename(meta.Id, "手工标题")
+
+        Dim reread As SessionMeta = store.Read(meta.Id)
+
+        Call Check("rename marks the title as user", reread IsNot Nothing AndAlso reread.TitleSource = "user",
+                   If(reread Is Nothing, "null", reread.TitleSource))
     End Sub
 
     ''' <summary>跑一个小节；小节内部抛异常时记一条失败，而不是中断整份报告。</summary>

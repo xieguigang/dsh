@@ -173,6 +173,15 @@ Public Module AppCommands
                     key = current.key
                 End If
 
+                ' 可选的摘要模型（会话标题 / TOC 标题）；留空即回退主模型
+                Dim summaryProvider As String = BridgeProtocol.Str(args, "summaryProvider", current.summary_provider)
+                Dim summaryModel As String = BridgeProtocol.Str(args, "summaryModel", current.summary_model)
+                Dim summaryKey As String = BridgeProtocol.Str(args, "summaryKey")
+
+                If String.IsNullOrWhiteSpace(summaryKey) Then
+                    summaryKey = current.summary_key
+                End If
+
                 Dim target As String = Nothing
 
                 Select Case If(BridgeProtocol.Str(args, "target"), "active").ToLowerInvariant()
@@ -185,7 +194,10 @@ Public Module AppCommands
                 Dim config As New LLMConfig With {
                     .provider = If(provider, "").Trim(),
                     .model = If(model, "").Trim(),
-                    .key = If(key, "").Trim()
+                    .key = If(key, "").Trim(),
+                    .summary_provider = If(summaryProvider, "").Trim(),
+                    .summary_model = If(summaryModel, "").Trim(),
+                    .summary_key = If(summaryKey, "").Trim()
                 }
 
                 Dim written As String = context.Config.Save(config, target)

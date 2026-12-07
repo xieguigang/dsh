@@ -109,7 +109,12 @@ Public Class LlmConfigStore
             .model = If(current.model, ""),
             .apiKey = Mask(If(current.key, "")),
             .hasApiKey = Not String.IsNullOrWhiteSpace(current.key),
-            .endpoint = EndpointOf(If(current.provider, ""))
+            .endpoint = EndpointOf(If(current.provider, "")),
+            .summaryProvider = If(current.summary_provider, ""),
+            .summaryModel = If(current.summary_model, ""),
+            .summaryApiKey = Mask(If(current.summary_key, "")),
+            .hasSummaryModel = current.HasSummaryModel,
+            .hasSummaryKey = Not String.IsNullOrWhiteSpace(current.summary_key)
         }
     End Function
 

@@ -104,9 +104,36 @@ Public Module SessionCommands
                         "total", 0))
                 End If
 
-                Dim maxMessages As Integer = BridgeProtocol.Int(args, "maxMessages", 400)
+                Dim maxMessages As Integer = BridgeProtocol.Int(args, "maxMessages", 1000)
 
                 Return BridgeProtocol.OkNode(context.Current.Transcript(maxMessages))
+            End Function)
+
+        Call router.Register("session.turns",
+            Function(args As JsonObject) As String
+                Dim store As SessionStore = context.Store
+
+                If store Is Nothing Then
+                    Return BridgeProtocol.Ok(BridgeProtocol.J(
+                        "sessionId", "",
+                        "turns", New JsonArray()))
+                End If
+
+                Dim id As String = BridgeProtocol.Str(args, "id")
+
+                If String.IsNullOrEmpty(id) AndAlso context.Current IsNot Nothing Then
+                    id = context.Current.SessionId
+                End If
+
+                If String.IsNullOrEmpty(id) Then
+                    Return BridgeProtocol.Ok(BridgeProtocol.J(
+                        "sessionId", "",
+                        "turns", New JsonArray()))
+                End If
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J(
+                    "sessionId", id,
+                    "turns", TurnSummaries.Load(store.TurnsFile(id))))
             End Function)
 
         Call router.Register("session.stats",
@@ -367,7 +394,7 @@ Public Module SessionCommands
                 Continue For
             End If
 
-            Dim text As String
+            Dim text As String = Nothing
             Dim scalar As JsonValue = TryCast(pair.Value, JsonValue)
 
             If scalar IsNot Nothing AndAlso scalar.TryGetValue(text) Then

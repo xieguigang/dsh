@@ -222,6 +222,47 @@
         return value === null ? null : value.trim();
     }
 
+    /**
+     * 复制文本到系统剪贴板。
+     * 优先用异步 Clipboard API（页面是 https://harness.local，属于安全上下文），
+     * 失败时回退到隐藏 textarea + execCommand，兼容 WebView2 的权限差异。
+     * 返回 Promise<Boolean>。
+     */
+    function copyText(text) {
+        const value = String(text === undefined || text === null ? '' : text);
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            return navigator.clipboard.writeText(value)
+                .then(function () { return true; })
+                .catch(function () { return legacyCopy(value); });
+        }
+
+        return Promise.resolve(legacyCopy(value));
+    }
+
+    function legacyCopy(value) {
+        try {
+            const area = document.createElement('textarea');
+
+            area.value = value;
+            area.setAttribute('readonly', '');
+            area.style.position = 'fixed';
+            area.style.top = '-1000px';
+            area.style.opacity = '0';
+
+            document.body.appendChild(area);
+            area.select();
+
+            const ok = document.execCommand('copy');
+
+            document.body.removeChild(area);
+
+            return ok;
+        } catch (error) {
+            return false;
+        }
+    }
+
     window.HarnessDom = {
         el: el,
         clear: clear,
@@ -235,6 +276,7 @@
         truncate: truncate,
         firstLine: firstLine,
         confirm: confirmAction,
-        prompt: promptText
+        prompt: promptText,
+        copyText: copyText
     };
 })();

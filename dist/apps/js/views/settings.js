@@ -138,7 +138,10 @@
         section.appendChild(el('div', { class: 'form-actions' }, [
             el('button', {
                 class: 'btn btn-primary',
-                onclick: function () { save(provider.value, model.value, key.value, target.value); }
+                onclick: function () {
+                    save(provider.value, model.value, key.value, target.value,
+                         summaryProvider.value, summaryModel.value, summaryKey.value);
+                }
             }, ['保存并重建运行时']),
             el('button', {
                 class: 'btn btn-outline',
@@ -146,6 +149,9 @@
                     provider.value = llm.provider || '';
                     model.value = llm.model || '';
                     key.value = '';
+                    summaryProvider.value = llm.summaryProvider || '';
+                    summaryModel.value = llm.summaryModel || '';
+                    summaryKey.value = '';
                 }
             }, ['撤销修改'])
         ]));
@@ -157,6 +163,58 @@
         }));
 
         scroll.appendChild(section);
+
+        // 摘要模型（可选）：会话标题 / 左侧目录标题
+        const summarySection = el('div', { class: 'section' });
+
+        summarySection.appendChild(el('div', { class: 'section-title' }, [
+            el('span', { text: '摘要模型（可选）' }),
+            el('span', {
+                class: 'chip ' + (llm.hasSummaryModel ? 'chip-ok' : 'chip-outline'),
+                text: llm.hasSummaryModel ? '已启用独立摘要模型' : '回退到主模型'
+            })
+        ]));
+
+        const summaryProvider = el('input', {
+            type: 'text',
+            id: 'cfgSummaryProvider',
+            value: llm.summaryProvider || '',
+            placeholder: '留空表示与主模型相同（openai://… 或 ollama://…）'
+        });
+
+        const summaryModel = el('input', {
+            type: 'text',
+            id: 'cfgSummaryModel',
+            value: llm.summaryModel || '',
+            placeholder: '留空表示与主模型相同'
+        });
+
+        const summaryKey = el('input', {
+            type: 'password',
+            id: 'cfgSummaryKey',
+            value: '',
+            placeholder: llm.hasSummaryKey
+                ? '留空保持当前摘要密钥（' + (llm.summaryApiKey || '') + '）'
+                : '可留空，沿用主模型密钥'
+        });
+
+        const summaryForm = el('div', { class: 'form-grid' });
+
+        summaryForm.appendChild(el('label', { text: 'Provider' }));
+        summaryForm.appendChild(summaryProvider);
+        summaryForm.appendChild(el('label', { text: 'Model' }));
+        summaryForm.appendChild(summaryModel);
+        summaryForm.appendChild(el('label', { text: 'API Key' }));
+        summaryForm.appendChild(summaryKey);
+
+        summarySection.appendChild(summaryForm);
+        summarySection.appendChild(el('div', {
+            class: 'inline-hint',
+            style: { marginTop: '10px' },
+            text: '用于生成会话标题与左侧目录里每一轮的标题。写入 llm.ini 的 [summary] 段；provider 与 model 都留空时回退到主模型，不会产生额外配置负担。'
+        }));
+
+        scroll.appendChild(summarySection);
 
         // 配置文件一览
         const files = el('div', { class: 'section' });
@@ -184,14 +242,17 @@
         return parts.length <= 2 ? path : '…\\' + parts.slice(-2).join('\\');
     }
 
-    function save(provider, model, key, target) {
+    function save(provider, model, key, target, summaryProvider, summaryModel, summaryKey) {
         const H = window.Harness;
 
         H.call('settings.save', {
             provider: provider,
             model: model,
             key: key,
-            target: target
+            target: target,
+            summaryProvider: summaryProvider,
+            summaryModel: summaryModel,
+            summaryKey: summaryKey
         }).then(function (result) {
             H.toast('配置已保存到 ' + result.file, 'ok');
             H.state.llm = result.llm;

@@ -1,5 +1,6 @@
 Option Infer On
 Imports System.IO
+Imports System.Text
 Imports System.Text.Json.Nodes
 Imports System.Threading
 Imports Harness
@@ -37,6 +38,7 @@ Public Class AgentSession
     ReadOnly _settings As ToolSettings
     ReadOnly _questions As QuestionBroker
     ReadOnly _planBroker As PlanBroker
+    ReadOnly _summary As LlmSummarizer
     ReadOnly _usage As New UsageTracker()
 
     Dim _security As SecurityPolicy
@@ -54,6 +56,7 @@ Public Class AgentSession
     Dim _buildError As String
     Dim _lastError As String
     Dim _usageTimer As System.Threading.Timer
+    Dim _titleQueued As Boolean
 
     Public Sub New(store As SessionStore,
                    meta As SessionMeta,
@@ -65,7 +68,8 @@ Public Class AgentSession
                    broker As PermissionBroker,
                    Optional settings As ToolSettings = Nothing,
                    Optional questions As QuestionBroker = Nothing,
-                   Optional planBroker As PlanBroker = Nothing)
+                   Optional planBroker As PlanBroker = Nothing,
+                   Optional summarizer As LlmSummarizer = Nothing)
 
         If store Is Nothing Then Throw New ArgumentNullException(NameOf(store))
         If meta Is Nothing Then Throw New ArgumentNullException(NameOf(meta))
@@ -87,9 +91,14 @@ Public Class AgentSession
         _settings = If(settings, New ToolSettings(store.Workspace))
         _questions = If(questions, New QuestionBroker(push, Function() False))
         _planBroker = If(planBroker, New PlanBroker(push, Function() False))
+        _summary = summarizer
 
         _mode = WorkModes.Parse(meta.Mode)
         _meta.Mode = WorkModes.ToText(_mode)
+
+        If String.IsNullOrEmpty(_meta.TitleSource) Then
+            _meta.TitleSource = "auto"
+        End If
 
         _plan = If(PlanState.Load(store.PlanFile(meta.Id)), New PlanState())
         _planTools = New PlanTools(_planBroker, _plan, store.PlanFile(meta.Id), push, meta.Id)
@@ -148,6 +157,13 @@ Public Class AgentSession
     Public ReadOnly Property Usage As UsageTracker
         Get
             Return _usage
+        End Get
+    End Property
+
+    ''' <summary>底层 LLM 客户端；仅供程序集内自检注入消息、验证回放。</summary>
+    Friend ReadOnly Property Client As LLMClient
+        Get
+            Return _client
         End Get
     End Property
 
@@ -512,9 +528,13 @@ Public Class AgentSession
 
         Dim token As CancellationToken = _cts.Token
 
-        If String.IsNullOrWhiteSpace(_meta.Title) OrElse _meta.Title.StartsWith("新会话", StringComparison.Ordinal) Then
+        Dim placeholder As Boolean = String.IsNullOrWhiteSpace(_meta.Title) OrElse
+                                     _meta.Title.StartsWith("新会话", StringComparison.Ordinal)
+
+        If placeholder Then
             Dim trimmed As String = text.Trim()
             _meta.Title = If(trimmed.Length > 40, trimmed.Substring(0, 40) & "…", trimmed)
+            _meta.TitleSource = "auto"
         End If
 
         Dim client As LLMClient = _client
@@ -522,6 +542,15 @@ Public Class AgentSession
         Call _usage.BeginTurn(client)
         Call PushState("begin", Nothing)
         Call StartUsageTimer()
+
+        ' 首轮提问：后台生成一个 30–50 字的会话标题（与主回答并行，不阻塞首字）
+        If _summary IsNot Nothing AndAlso Not _titleQueued AndAlso
+           Not String.Equals(_meta.TitleSource, "user", StringComparison.OrdinalIgnoreCase) AndAlso
+           Not String.Equals(_meta.TitleSource, "llm", StringComparison.OrdinalIgnoreCase) Then
+
+            _titleQueued = True
+            Call QueueTitle(text)
+        End If
 
         Return Task.Run(
             Async Function() As Task
@@ -750,6 +779,9 @@ Public Class AgentSession
             failure = If(failure, "the session could not be saved: " & ex.Message)
         End Try
 
+        ' 回合内容此刻完整：抓一份切片，后台生成 TOC 标题
+        Call CaptureTurnSummary()
+
         _busy = False
         _lastError = failure
 
@@ -781,6 +813,181 @@ Public Class AgentSession
             Call Rebuild(queuedPolicy, queuedMode)
         End If
     End Sub
+
+    ' ========================================================================
+    ' titles / turn summaries
+    ' ========================================================================
+
+    ''' <summary>
+    ''' 首轮提问后，用独立摘要模型生成 30–50 字的会话标题。
+    ''' 后台执行，不阻塞回答；用户手动改过名（<c>user</c>）时丢弃结果。
+    ''' </summary>
+    Private Sub QueueTitle(text As String)
+        Dim summarizer As LlmSummarizer = _summary
+
+        If summarizer Is Nothing Then
+            Return
+        End If
+
+        Dim sessionId As String = _meta.Id
+
+        Call Task.Run(
+            Async Function() As Task
+                Dim title As String = Nothing
+
+                Try
+                    title = Await summarizer.SuggestTitleAsync(text, CancellationToken.None)
+                Catch ex As Exception
+                    Call WorkbenchLog.Write("summary", $"session title failed: {ex.Message}")
+                End Try
+
+                If String.IsNullOrWhiteSpace(title) Then
+                    Return
+                End If
+
+                Try
+                    If String.Equals(_meta.TitleSource, "user", StringComparison.OrdinalIgnoreCase) OrElse
+                       String.Equals(_meta.TitleSource, "llm", StringComparison.OrdinalIgnoreCase) Then
+                        Return
+                    End If
+
+                    _meta.Title = title
+                    _meta.TitleSource = "llm"
+
+                    ' 故意不顺带改 UpdatedAt：否则会话会被排到侧边栏最前面
+                    Call _store.SaveMeta(_meta)
+
+                    Call _push(BridgeProtocol.EventSessionTitle, New With {
+                        .sessionId = sessionId,
+                        .title = title,
+                        .titleSource = "llm"
+                    })
+                Catch ex As Exception
+                    Call WorkbenchLog.Write("summary", $"session title save failed: {ex.Message}")
+                End Try
+            End Function)
+    End Sub
+
+    ''' <summary>
+    ''' 回合结束后抓取本回合的消息切片（同步、廉价），再丢给后台生成 TOC 标题。
+    ''' 与 <see cref="RecordArtifacts"/> 一样：失败只写日志，绝不影响这一轮的结果。
+    ''' </summary>
+    Private Sub CaptureTurnSummary()
+        Dim summarizer As LlmSummarizer = _summary
+
+        If summarizer Is Nothing OrElse _client Is Nothing OrElse _store Is Nothing Then
+            Return
+        End If
+
+        Try
+            Dim messages As List(Of ChatMessage) = _client.Context.ExportMessages()
+
+            If messages Is Nothing OrElse messages.Count = 0 Then
+                Return
+            End If
+
+            Dim turn As Integer = 0
+            Dim lastUser As Integer = -1
+
+            For i As Integer = 0 To messages.Count - 1
+                If String.Equals(messages(i).Role, "user", StringComparison.OrdinalIgnoreCase) Then
+                    turn += 1
+                    lastUser = i
+                End If
+            Next
+
+            If turn <= 0 OrElse lastUser < 0 Then
+                Return
+            End If
+
+            Dim question As String = If(messages(lastUser).Content, "").Trim()
+
+            If question.Length = 0 Then
+                Return
+            End If
+
+            Dim answer As New StringBuilder()
+            Dim tools As New List(Of String)()
+
+            For i As Integer = lastUser + 1 To messages.Count - 1
+                Dim message As ChatMessage = messages(i)
+
+                If String.Equals(message.Role, "assistant", StringComparison.OrdinalIgnoreCase) Then
+                    If Not String.IsNullOrWhiteSpace(message.Content) Then
+                        If answer.Length > 0 Then
+                            Call answer.AppendLine()
+                        End If
+
+                        Call answer.AppendLine(message.Content)
+                    End If
+
+                    If message.ToolCalls IsNot Nothing Then
+                        For Each [call] In message.ToolCalls
+                            If Not String.IsNullOrWhiteSpace([call].FunctionName) AndAlso
+                               Not tools.Contains([call].FunctionName) Then
+
+                                Call tools.Add([call].FunctionName)
+                            End If
+                        Next
+                    End If
+                End If
+            Next
+
+            Dim text As String = answer.ToString().Trim()
+
+            If text.Length = 0 Then
+                Return
+            End If
+
+            Dim sessionId As String = _meta.Id
+            Dim runId As String = If(_meta.Runs Is Nothing OrElse _meta.Runs.Count = 0, "", _meta.Runs.Last())
+            Dim path As String = _store.TurnsFile(sessionId)
+            Dim fallback As String = Shorten(question, 30)
+            Dim questionPreview As String = Shorten(question, 120)
+
+            Call Task.Run(
+                Async Function() As Task
+                    Dim title As String = Nothing
+
+                    Try
+                        title = Await summarizer.SuggestTurnTitleAsync(question, text, tools.ToArray(), CancellationToken.None)
+                    Catch ex As Exception
+                        Call WorkbenchLog.Write("summary", $"turn title failed: {ex.Message}")
+                    End Try
+
+                    Dim finalTitle As String = If(String.IsNullOrWhiteSpace(title), fallback, title)
+
+                    Try
+                        Call TurnSummaries.Upsert(path, BridgeProtocol.J(
+                            "at", DateTimeOffset.Now.ToString("o"),
+                            "runId", runId,
+                            "question", questionPreview,
+                            "title", finalTitle,
+                            "source", If(String.IsNullOrWhiteSpace(title), "fallback", "llm")))
+
+                        Call _push(BridgeProtocol.EventSessionTurns, New With {
+                            .sessionId = sessionId,
+                            .turn = turn
+                        })
+                    Catch ex As Exception
+                        Call WorkbenchLog.Write("summary", $"turn summary save failed: {ex.Message}")
+                    End Try
+                End Function)
+        Catch ex As Exception
+            Call WorkbenchLog.Write("summary", $"turn summary capture failed: {ex.Message}")
+        End Try
+    End Sub
+
+    ''' <summary>单行化并按长度裁剪（标题 / TOC 的兜底文本用）。</summary>
+    Private Shared Function Shorten(text As String, limit As Integer) As String
+        If String.IsNullOrWhiteSpace(text) Then
+            Return ""
+        End If
+
+        Dim trimmed As String = text.Trim().Replace(vbCrLf, " ").Replace(ControlChars.Lf, " ").Replace(ControlChars.Cr, " ")
+
+        Return If(trimmed.Length > limit, trimmed.Substring(0, limit), trimmed)
+    End Function
 
     ' ========================================================================
     ' turn artifacts
@@ -923,12 +1130,15 @@ Public Class AgentSession
     ''' 会话记录（消息数组 + 统计），供页面重建对话视图。
     ''' 
     ''' 返回体要经 <c>PostWebMessageAsJson</c> 交给页面，而 WebView2 的消息体积有限，
-    ''' 因此这里做两重裁剪：单条消息最多 <see cref="MaxTranscriptMessageChars"/> 个字符，
-    ''' 整份回放最多 <see cref="MaxTranscriptChars"/> 个字符（从最新的消息往前装，
-    ''' 装不下就停下，并把省略的条数通过 <c>offset</c> 报给页面）。
+    ''' 因此整份回放最多 <see cref="MaxTranscriptChars"/> 个字符（从最新的消息往前装，
+    ''' 装不下就整条省略更早的消息，并把省略的条数通过 <c>offset</c> 报给页面）。
+    ''' 
+    ''' <c>assistant</c> 的回答**不做单条截断**（用户要求完整回放）；
+    ''' 只有 <c>tool</c> 结果仍限 <see cref="MaxTranscriptToolChars"/> 字符，
+    ''' 它默认折叠在工具历史里。思维链随 <c>think</c> 字段一起回放。
     ''' 完整内容始终可以从 <c>messages.json</c> 或 LLM 日志读取。
     ''' </summary>
-    Public Function Transcript(Optional maxMessages As Integer = 200) As JsonObject
+    Public Function Transcript(Optional maxMessages As Integer = 1000) As JsonObject
         Call EnsureBuilt()
 
         Dim list As New List(Of ChatMessage)()
@@ -937,15 +1147,35 @@ Public Class AgentSession
             list = _client.Context.ExportMessages()
         End If
 
+        ' 每条消息的回合号 = 它之前（含自身）出现过多少条 user 消息。
+        ' 在完整列表上计算，这样因预算被省略的早期消息不会让后面的回合号错位。
+        Dim turnsByIndex As New Dictionary(Of Integer, Integer)()
+        Dim runningTurn As Integer = 0
+
+        For i As Integer = 0 To list.Count - 1
+            If String.Equals(list(i).Role, "user", StringComparison.OrdinalIgnoreCase) Then
+                runningTurn += 1
+            End If
+
+            turnsByIndex(i) = runningTurn
+        Next
+
         Dim limit As Integer = Math.Max(1, Math.Min(maxMessages, list.Count))
         Dim first As Integer = Math.Max(0, list.Count - limit)
         Dim budget As Integer = MaxTranscriptChars
         Dim start As Integer = list.Count
 
-        ' 从最新一条往前装，超预算就停在当前位置
+        ' 从最新一条往前装，超预算就停在当前位置（整条省略，绝不截断新的回答）
         For i As Integer = list.Count - 1 To first Step -1
             Dim msg As ChatMessage = list(i)
-            Dim size As Integer = Math.Min(If(msg.Content, "").Length, MaxTranscriptMessageChars) + 80
+            Dim contentLen As Integer = If(msg.Content, "").Length
+
+            If IsToolMessage(msg) Then
+                contentLen = Math.Min(contentLen, MaxTranscriptToolChars)
+            End If
+
+            Dim thinkLen As Integer = If(msg.Think, "").Length
+            Dim size As Integer = contentLen + thinkLen + 80
 
             If start < list.Count AndAlso budget - size < 0 Then
                 Exit For
@@ -960,17 +1190,29 @@ Public Class AgentSession
         For i As Integer = start To list.Count - 1
             Dim msg As ChatMessage = list(i)
             Dim content As String = If(msg.Content, "")
-            Dim truncated As Boolean = content.Length > MaxTranscriptMessageChars
+            Dim truncated As Boolean = False
 
-            If truncated Then
-                content = content.Substring(0, MaxTranscriptMessageChars) & vbCrLf &
-                          $"... [{content.Length - MaxTranscriptMessageChars} more characters]"
+            ' 工具输出仍然限长：它默认折叠在工具历史里，不影响主回答
+            If IsToolMessage(msg) AndAlso content.Length > MaxTranscriptToolChars Then
+                truncated = True
+                content = content.Substring(0, MaxTranscriptToolChars) & vbCrLf &
+                          $"... [{content.Length - MaxTranscriptToolChars} more characters]"
             End If
 
             Dim item As JsonObject = BridgeProtocol.J(
                 "role", msg.Role,
                 "content", content,
                 "truncated", truncated)
+
+            If Not String.IsNullOrEmpty(msg.Think) Then
+                Call item.Add("think", JsonValue.Create(msg.Think))
+            End If
+
+            Dim turn As Integer = 0
+
+            If turnsByIndex.TryGetValue(i, turn) AndAlso turn > 0 Then
+                Call item.Add("turn", JsonValue.Create(turn))
+            End If
 
             If Not String.IsNullOrEmpty(msg.ToolCallId) Then
                 Call item.Add("toolCallId", JsonValue.Create(msg.ToolCallId))
@@ -1002,11 +1244,15 @@ Public Class AgentSession
             "stats", Stats())
     End Function
 
-    ''' <summary>单条消息回放时的最大字符数。</summary>
-    Public Const MaxTranscriptMessageChars As Integer = 6000
+    Private Shared Function IsToolMessage(msg As ChatMessage) As Boolean
+        Return msg IsNot Nothing AndAlso String.Equals(If(msg.Role, ""), "tool", StringComparison.OrdinalIgnoreCase)
+    End Function
 
-    ''' <summary>整份回放的最大字符预算（约 400 KB，远低于 WebView2 消息上限）。</summary>
-    Public Const MaxTranscriptChars As Integer = 400000
+    ''' <summary>单条工具结果回放时的最大字符数（避免 shell 输出撑爆回放）。</summary>
+    Public Const MaxTranscriptToolChars As Integer = 20000
+
+    ''' <summary>整份回放的最大字符预算（约 1.5 MB，仍低于 WebView2 的报文上限）。</summary>
+    Public Const MaxTranscriptChars As Integer = 1500000
 
     ''' <summary>收尾：保存会话、关闭日志与客户端。可重复调用。</summary>
     Public Sub Close()

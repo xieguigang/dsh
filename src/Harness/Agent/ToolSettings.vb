@@ -161,7 +161,7 @@ Public Class ToolSettings
                         Continue For
                     End If
 
-                    Dim name As String
+                    Dim name As String = Nothing
                     Dim scalar As JsonValue = TryCast(node, JsonValue)
 
                     If scalar IsNot Nothing AndAlso scalar.TryGetValue(name) AndAlso Not String.IsNullOrWhiteSpace(name) Then

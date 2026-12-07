@@ -41,6 +41,13 @@ Public Class SessionMeta
     <JsonPropertyName("mode")>
     Public Property Mode As String
 
+    ''' <summary>
+    ''' 标题来源：<c>auto</c>（首条消息占位）/ <c>llm</c>（摘要模型生成）/ <c>user</c>（用户手动改名）。
+    ''' 旧会话为空，按 <c>auto</c> 处理。
+    ''' </summary>
+    <JsonPropertyName("titleSource")>
+    Public Property TitleSource As String
+
     <JsonPropertyName("messageCount")>
     Public Property MessageCount As Integer
 
@@ -80,6 +87,12 @@ Public Class SessionStore
 
     ReadOnly _workspace As String
     ReadOnly _root As String
+
+    ''' <summary>
+    ''' 串行化 meta.json 的写入：后台标题任务与回合收尾可能同时落盘，
+    ''' 两个线程都会写 <c>meta.json.tmp</c>，不加锁会互相覆盖或撞 Move。
+    ''' </summary>
+    ReadOnly _metaSync As New Object()
 
     Public Sub New(workspace As String)
         If String.IsNullOrWhiteSpace(workspace) Then
@@ -135,6 +148,11 @@ Public Class SessionStore
     ''' <summary>指定会话的计划与待办清单（计划模式）。</summary>
     Public Function PlanFile(id As String) As String
         Return IO.Path.Combine(GetFolder(id), "plan.json")
+    End Function
+
+    ''' <summary>指定会话的逐回合标题索引（左侧栏目录）。</summary>
+    Public Function TurnsFile(id As String) As String
+        Return IO.Path.Combine(GetFolder(id), "turns.json")
     End Function
 
     ''' <summary>列出全部会话，按更新时间倒序。</summary>
@@ -208,6 +226,7 @@ Public Class SessionStore
         Dim meta As New SessionMeta With {
             .Id = id,
             .Title = If(String.IsNullOrWhiteSpace(title), "新会话 / New session", title),
+            .TitleSource = "auto",
             .CreatedAt = now,
             .UpdatedAt = now,
             .Security = security.ToString(),
@@ -229,20 +248,22 @@ Public Class SessionStore
             Return
         End If
 
-        Dim folder As String = GetFolder(meta.Id)
+        SyncLock _metaSync
+            Dim folder As String = GetFolder(meta.Id)
 
-        If Not Directory.Exists(folder) Then
-            Call Directory.CreateDirectory(folder)
-        End If
+            If Not Directory.Exists(folder) Then
+                Call Directory.CreateDirectory(folder)
+            End If
 
-        meta.Workspace = _workspace
+            meta.Workspace = _workspace
 
-        Dim target As String = IO.Path.Combine(folder, "meta.json")
-        Dim temp As String = target & ".tmp"
-        Dim json As String = BridgeProtocol.Serialize(meta)
+            Dim target As String = IO.Path.Combine(folder, "meta.json")
+            Dim temp As String = target & ".tmp"
+            Dim json As String = BridgeProtocol.Serialize(meta)
 
-        Call File.WriteAllText(temp, json, New UTF8Encoding(False))
-        Call File.Move(temp, target, overwrite:=True)
+            Call File.WriteAllText(temp, json, New UTF8Encoding(False))
+            Call File.Move(temp, target, overwrite:=True)
+        End SyncLock
     End Sub
 
     ''' <summary>重命名单个会话。</summary>
@@ -254,6 +275,7 @@ Public Class SessionStore
         End If
 
         meta.Title = If(String.IsNullOrWhiteSpace(title), meta.Title, title.Trim())
+        meta.TitleSource = "user"
         meta.UpdatedAt = DateTimeOffset.Now.ToString("o")
 
         Call SaveMeta(meta)
