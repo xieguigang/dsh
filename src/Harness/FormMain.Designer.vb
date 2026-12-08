@@ -29,7 +29,12 @@ Partial Class FormMain
         VS2015BlueTheme1 = New ThemeVS2015.VS2015BlueTheme()
         VS2015DarkTheme1 = New ThemeVS2015.VS2015DarkTheme()
         StatusStrip1 = New StatusStrip()
+        ToolStripStatusLabel1 = New ToolStripStatusLabel()
+        ToolStripStatusLabel2 = New ToolStripStatusLabel()
+        ToolStripStatusLabelRightWorkspace = New ToolStripStatusLabel()
+        ToolStripStatusLabelRightTraffic = New ToolStripStatusLabel()
         CType(WebView21, ComponentModel.ISupportInitialize).BeginInit()
+        StatusStrip1.SuspendLayout()
         SuspendLayout()
         ' 
         ' WebView21
@@ -40,7 +45,7 @@ Partial Class FormMain
         WebView21.Dock = DockStyle.Fill
         WebView21.Location = New Point(0, 0)
         WebView21.Name = "WebView21"
-        WebView21.Size = New Size(1360, 838)
+        WebView21.Size = New Size(1176, 667)
         WebView21.TabIndex = 0
         WebView21.ZoomFactor = 1R
         ' 
@@ -50,18 +55,43 @@ Partial Class FormMain
         ' 
         ' StatusStrip1
         ' 
-        StatusStrip1.Location = New Point(0, 838)
+        StatusStrip1.Items.AddRange(New ToolStripItem() {ToolStripStatusLabel1, ToolStripStatusLabel2, ToolStripStatusLabelRightWorkspace, ToolStripStatusLabelRightTraffic})
+        StatusStrip1.Location = New Point(0, 667)
         StatusStrip1.Name = "StatusStrip1"
-        StatusStrip1.Size = New Size(1360, 22)
+        StatusStrip1.Size = New Size(1176, 22)
         StatusStrip1.TabIndex = 1
         StatusStrip1.Text = "StatusStrip1"
+        ' 
+        ' ToolStripStatusLabel1
+        ' 
+        ToolStripStatusLabel1.Name = "ToolStripStatusLabel1"
+        ToolStripStatusLabel1.Size = New Size(119, 17)
+        ToolStripStatusLabel1.Text = "ToolStripStatusLabel1"
+        ' 
+        ' ToolStripStatusLabel2
+        ' 
+        ToolStripStatusLabel2.Name = "ToolStripStatusLabel2"
+        ToolStripStatusLabel2.Size = New Size(901, 17)
+        ToolStripStatusLabel2.Spring = True
+        ' 
+        ' ToolStripStatusLabelRightWorkspace
+        ' 
+        ToolStripStatusLabelRightWorkspace.Name = "ToolStripStatusLabelRightWorkspace"
+        ToolStripStatusLabelRightWorkspace.Size = New Size(73, 17)
+        ToolStripStatusLabelRightWorkspace.Text = "[Workspace]"
+        ' 
+        ' ToolStripStatusLabelRightTraffic
+        ' 
+        ToolStripStatusLabelRightTraffic.Name = "ToolStripStatusLabelRightTraffic"
+        ToolStripStatusLabelRightTraffic.Size = New Size(37, 17)
+        ToolStripStatusLabelRightTraffic.Text = "[0ctx]"
         ' 
         ' FormMain
         ' 
         AutoScaleDimensions = New SizeF(7F, 15F)
         AutoScaleMode = AutoScaleMode.Font
         BackColor = Color.FromArgb(CByte(248), CByte(248), CByte(248))
-        ClientSize = New Size(1360, 860)
+        ClientSize = New Size(1176, 689)
         Controls.Add(WebView21)
         Controls.Add(StatusStrip1)
         MinimumSize = New Size(1024, 680)
@@ -69,6 +99,8 @@ Partial Class FormMain
         StartPosition = FormStartPosition.CenterScreen
         Text = "Harness · LLM Agent 工作台"
         CType(WebView21, ComponentModel.ISupportInitialize).EndInit()
+        StatusStrip1.ResumeLayout(False)
+        StatusStrip1.PerformLayout()
         ResumeLayout(False)
         PerformLayout()
     End Sub
@@ -79,5 +111,9 @@ Partial Class FormMain
     Friend WithEvents VS2015BlueTheme1 As ThemeVS2015.VS2015BlueTheme
     Friend WithEvents VS2015DarkTheme1 As ThemeVS2015.VS2015DarkTheme
     Friend WithEvents StatusStrip1 As StatusStrip
+    Friend WithEvents ToolStripStatusLabel1 As ToolStripStatusLabel
+    Friend WithEvents ToolStripStatusLabel2 As ToolStripStatusLabel
+    Friend WithEvents ToolStripStatusLabelRightWorkspace As ToolStripStatusLabel
+    Friend WithEvents ToolStripStatusLabelRightTraffic As ToolStripStatusLabel
 
 End Class
