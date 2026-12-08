@@ -28,6 +28,7 @@ Partial Class FormMain
         VS2015LightTheme1 = New ThemeVS2015.VS2015LightTheme()
         VS2015BlueTheme1 = New ThemeVS2015.VS2015BlueTheme()
         VS2015DarkTheme1 = New ThemeVS2015.VS2015DarkTheme()
+        StatusStrip1 = New StatusStrip()
         CType(WebView21, ComponentModel.ISupportInitialize).BeginInit()
         SuspendLayout()
         ' 
@@ -39,13 +40,21 @@ Partial Class FormMain
         WebView21.Dock = DockStyle.Fill
         WebView21.Location = New Point(0, 0)
         WebView21.Name = "WebView21"
-        WebView21.Size = New Size(1360, 860)
+        WebView21.Size = New Size(1360, 838)
         WebView21.TabIndex = 0
         WebView21.ZoomFactor = 1R
         ' 
         ' VisualStudioToolStripExtender1
         ' 
         VisualStudioToolStripExtender1.DefaultRenderer = Nothing
+        ' 
+        ' StatusStrip1
+        ' 
+        StatusStrip1.Location = New Point(0, 838)
+        StatusStrip1.Name = "StatusStrip1"
+        StatusStrip1.Size = New Size(1360, 22)
+        StatusStrip1.TabIndex = 1
+        StatusStrip1.Text = "StatusStrip1"
         ' 
         ' FormMain
         ' 
@@ -54,12 +63,14 @@ Partial Class FormMain
         BackColor = Color.FromArgb(CByte(248), CByte(248), CByte(248))
         ClientSize = New Size(1360, 860)
         Controls.Add(WebView21)
+        Controls.Add(StatusStrip1)
         MinimumSize = New Size(1024, 680)
         Name = "FormMain"
         StartPosition = FormStartPosition.CenterScreen
         Text = "Harness · LLM Agent 工作台"
         CType(WebView21, ComponentModel.ISupportInitialize).EndInit()
         ResumeLayout(False)
+        PerformLayout()
     End Sub
 
     Friend WithEvents WebView21 As Microsoft.Web.WebView2.WinForms.WebView2
@@ -67,5 +78,6 @@ Partial Class FormMain
     Friend WithEvents VS2015LightTheme1 As ThemeVS2015.VS2015LightTheme
     Friend WithEvents VS2015BlueTheme1 As ThemeVS2015.VS2015BlueTheme
     Friend WithEvents VS2015DarkTheme1 As ThemeVS2015.VS2015DarkTheme
+    Friend WithEvents StatusStrip1 As StatusStrip
 
 End Class
