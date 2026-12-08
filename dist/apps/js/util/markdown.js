@@ -2,7 +2,7 @@
    markdown.js —— 轻量、无依赖、默认安全的 Markdown 渲染
    --------------------------------------------------------------------------
    支持：围栏代码块、ATX 标题、水平线、引用、有序/无序列表、表格、
-        行内代码、粗体、斜体、删除线、链接。
+        行内代码、粗体、斜体、删除线、链接、图片。
 
    所有文本先做 HTML 转义再套标签，因此模型输出里的 <script> 只会显示成文本。
    ========================================================================== */
@@ -12,7 +12,36 @@
 
     const ESCAPE = window.HarnessDom ? window.HarnessDom.escapeHtml : function (v) { return String(v); };
 
-    function renderInline(text) {
+    /** ![alt](src "title")：src 不含空白与右括号，title 可省略。文本此时已经过 HTML 转义。 */
+    const IMAGE = /!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+(&quot;.*?&quot;|'[^']*'))?\s*\)/g;
+
+    /**
+     * 把图片语法交给调用方解析成可访问的地址。
+     * 没有解析器、或解析器返回空时保留原文，避免把不认识的图片吞掉。
+     */
+    function renderImages(html, resolve) {
+        if (typeof resolve !== 'function') {
+            return html;
+        }
+
+        return html.replace(IMAGE, function (match, alt, src, title) {
+            const url = resolve(src);
+
+            if (!url) {
+                return match;
+            }
+
+            let tag = '<img src="' + url + '" alt="' + alt + '"';
+
+            if (title) {
+                tag += ' title="' + title.replace(/^(&quot;|')|(&quot;|')$/g, '') + '"';
+            }
+
+            return tag + ' />';
+        });
+    }
+
+    function renderInline(text, options) {
         const codes = [];
 
         let out = ESCAPE(text === undefined || text === null ? '' : text)
@@ -25,8 +54,11 @@
             .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
             .replace(/__([^_]+)__/g, '<strong>$1</strong>')
             .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-            .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+            .replace(/~~([^~]+)~~/g, '<del>$1</del>');
+
+        out = renderImages(out, options && options.images);
+
+        out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
                 '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
 
         out = out.replace(/\u0000(\d+)\u0000/g, function (match, index) {
@@ -46,7 +78,7 @@
         });
     }
 
-    function render(source) {
+    function render(source, options) {
         const text = String(source === undefined || source === null ? '' : source).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
         const lines = text.split('\n');
         const html = [];
@@ -84,7 +116,7 @@
             const heading = line.match(/^(#{1,6})\s+(.*)$/);
             if (heading) {
                 const level = Math.min(heading[1].length + 1, 6);
-                html.push('<h' + level + '>' + renderInline(heading[2].replace(/\s+#+\s*$/, '')) + '</h' + level + '>');
+                html.push('<h' + level + '>' + renderInline(heading[2].replace(/\s+#+\s*$/, ''), options) + '</h' + level + '>');
                 index += 1;
                 continue;
             }
@@ -105,7 +137,7 @@
                     index += 1;
                 }
 
-                html.push('<blockquote>' + render(buffer.join('\n')) + '</blockquote>');
+                html.push('<blockquote>' + render(buffer.join('\n'), options) + '</blockquote>');
                 continue;
             }
 
@@ -124,7 +156,7 @@
                 let table = '<table><thead><tr>';
 
                 header.forEach(function (cell) {
-                    table += '<th>' + renderInline(cell) + '</th>';
+                    table += '<th>' + renderInline(cell, options) + '</th>';
                 });
 
                 table += '</tr></thead><tbody>';
@@ -133,7 +165,7 @@
                     table += '<tr>';
 
                     for (let i = 0; i < header.length; i += 1) {
-                        table += '<td>' + renderInline(row[i] === undefined ? '' : row[i]) + '</td>';
+                        table += '<td>' + renderInline(row[i] === undefined ? '' : row[i], options) + '</td>';
                     }
 
                     table += '</tr>';
@@ -165,7 +197,7 @@
                 html.push('<' + format + '>');
 
                 items.forEach(function (item) {
-                    html.push('<li>' + renderInline(item) + '</li>');
+                    html.push('<li>' + renderInline(item, options) + '</li>');
                 });
 
                 html.push('</' + format + '>');
@@ -192,7 +224,7 @@
                 continue;
             }
 
-            html.push('<p>' + paragraph.map(renderInline).join('<br />') + '</p>');
+            html.push('<p>' + paragraph.map(function (line) { return renderInline(line, options); }).join('<br />') + '</p>');
         }
 
         return html.join('\n');

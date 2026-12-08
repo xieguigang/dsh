@@ -206,7 +206,16 @@
 
         fetchText(entry.path).then(function (text) {
             D.clear(host);
-            host.appendChild(el('div', { class: 'markdown preview-markdown', html: MD.render(text) }));
+
+            const article = el('div', {
+                class: 'markdown preview-markdown',
+                html: MD.render(text, {
+                    images: function (src) { return resolveImage(entry.path, src); }
+                })
+            });
+
+            host.appendChild(article);
+            loadInlineSvg(article);
         }).catch(function (error) {
             fail(host, entry, error);
         });
@@ -567,6 +576,118 @@
         return '/__file/' + parts.join('/');
     }
 
+    /** 还原 markdown 渲染前做过的 HTML 转义（只处理本工程用到的实体）。 */
+    function unescapeHtml(value) {
+        return String(value)
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'")
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&amp;/g, '&');
+    }
+
+    function decodePart(value) {
+        try {
+            return decodeURIComponent(value);
+        } catch (error) {
+            return value;
+        }
+    }
+
+    /**
+     * 把 markdown 里的图片地址解析成页面可访问的 URL。
+     *
+     * - 相对地址按 markdown 文件所在目录解析，最终走 `/__file/` 路由；
+     * - 以 `/` 开头按工作区根目录解析（README 里常见的 `/docs/a.png`）；
+     * - 远程图片与 `data:image/` 原样返回（入参已转义，可直接放进属性）；
+     * - `file:` 等其它协议、锚点、越出工作区的 `../` 返回 null（保留原文，不发起请求）。
+     *
+     * @param {string} documentPath markdown 在工作区里的相对路径。
+     * @param {string} escapedSrc   渲染器传入的 src，此时已经过 HTML 转义。
+     */
+    function resolveImage(documentPath, escapedSrc) {
+        const src = String(escapedSrc || '').trim();
+
+        if (!src) {
+            return null;
+        }
+
+        if (/^(?:https?:)?\/\//i.test(src) || /^data:image\//i.test(src)) {
+            return src;
+        }
+
+        if (src.charAt(0) === '#' || /^[a-z][a-z0-9+.-]*:/i.test(src)) {
+            return null;
+        }
+
+        const plain = unescapeHtml(src).split('#')[0].split('?')[0].replace(/\\/g, '/');
+        const segments = [];
+
+        if (plain.charAt(0) !== '/') {
+            const base = String(documentPath || '').replace(/\\/g, '/').split('/');
+
+            base.pop();
+
+            base.forEach(function (part) {
+                if (part) {
+                    segments.push(part);
+                }
+            });
+        }
+
+        const parts = plain.split('/');
+
+        for (let i = 0; i < parts.length; i++) {
+            const part = decodePart(parts[i]);
+
+            if (!part || part === '.') {
+                continue;
+            }
+
+            if (part === '..') {
+                if (segments.length === 0) {
+                    return null;
+                }
+
+                segments.pop();
+                continue;
+            }
+
+            segments.push(part);
+        }
+
+        return segments.length === 0 ? null : fileUrl(segments.join('/'));
+    }
+
+    /**
+     * 工作区里的 .svg 由资源路由按 text/plain 下发（防止主动内容与页面同源），
+     * <img> 因此加载失败；这里退一步取回文本，用 data: URL 交给浏览器渲染。
+     */
+    function loadInlineSvg(root) {
+        const images = root.querySelectorAll('img');
+
+        Array.prototype.forEach.call(images, function (image) {
+            const src = image.getAttribute('src') || '';
+
+            if (!/\.svg(?:[?#]|$)/i.test(src)) {
+                return;
+            }
+
+            image.addEventListener('error', function handler() {
+                image.removeEventListener('error', handler);
+
+                fetch(src, { cache: 'no-store' }).then(function (response) {
+                    return response.ok ? response.text() : '';
+                }).then(function (svg) {
+                    if (svg) {
+                        image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+                    }
+                }).catch(function () {
+                });
+            });
+        });
+    }
+
     function fetchText(relative) {
         return fetch(fileUrl(relative), { cache: 'no-store' }).then(function (response) {
             if (!response.ok) {
@@ -707,6 +828,7 @@
 
     window.HarnessPreview = {
         open: open,
-        fileUrl: fileUrl
+        fileUrl: fileUrl,
+        resolveImage: resolveImage
     };
 })();

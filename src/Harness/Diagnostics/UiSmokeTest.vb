@@ -476,6 +476,33 @@ Public Module UiSmokeTest
                               Not textInfo("binary").GetValue(Of Boolean)(),
                               textProbe)
 
+            ' 6b4. markdown 图片：相对路径按文件所在目录解析成 /__file/ 地址
+            Dim markdownProbe As String = Await EvalAsync(webView, "
+                (() => {
+                    if (!window.HarnessMarkdown || !window.HarnessPreview) {
+                        return JSON.stringify({ loaded: false });
+                    }
+
+                    const html = window.HarnessMarkdown.render('![logo](images/logo.png)', {
+                        images: function (src) { return window.HarnessPreview.resolveImage('docs/README.md', src); }
+                    });
+
+                    return JSON.stringify({
+                        loaded: true,
+                        image: html.indexOf('<img ') >= 0,
+                        resolved: html.indexOf('/__file/docs/images/logo.png') >= 0
+                    });
+                })()")
+
+            Dim markdownInfo As JsonNode = JsonNode.Parse(If(markdownProbe, "null"))
+
+            failures += Check(report, "markdown 图片地址已解析",
+                              markdownInfo IsNot Nothing AndAlso
+                              markdownInfo("loaded").GetValue(Of Boolean)() AndAlso
+                              markdownInfo("image").GetValue(Of Boolean)() AndAlso
+                              markdownInfo("resolved").GetValue(Of Boolean)(),
+                              markdownProbe)
+
             ' 6c. Office 端到端：工作区里若有 xlsx/docx/pptx，就逐个点开看预览
             Dim officeTargets As String = Await EvalAsync(webView, "
                 (() => {
