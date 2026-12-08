@@ -26,8 +26,10 @@
     const SHEET_LEGACY_EXT = ['.xls', '.ods'];
     const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico'];
     const TEXT_EXT = ['.txt', '.log', '.json', '.yaml', '.yml', '.xml', '.ini', '.cfg', '.conf',
-        '.vb', '.cs', '.js', '.mjs', '.cjs', '.ts', '.py', '.ps1', '.sh', '.bat', '.cmd',
-        '.r', '.rb', '.go', '.rs', '.java', '.sql', '.css', '.toml', '.env', '.gitignore'];
+        '.vb', '.vbs', '.cs', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.ps1', '.psm1',
+        '.sh', '.bash', '.zsh', '.bat', '.cmd', '.r', '.rb', '.go', '.rs', '.java', '.sql', '.css',
+        '.scss', '.less', '.toml', '.env', '.gitignore', '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp',
+        '.kt', '.swift', '.scala', '.dart', '.xaml', '.xsd', '.xsl', '.properties'];
 
     // ==================================================================
     // 入口
@@ -99,14 +101,21 @@
 
         fetchText(entry.path).then(function (text) {
             D.clear(host);
-            appendLines(host, ext === '.json' ? prettyJson(text) : text);
+            appendLines(host, ext === '.json' ? prettyJson(text) : text, ext);
         }).catch(function (error) {
             fail(host, entry, error);
         });
     }
 
-    function appendLines(host, text) {
+    /** 代码 / 文本预览：左侧行号槽 + 右侧高亮正文，代码区铺满预览高度。 */
+    function appendLines(host, text, ext) {
         const lines = String(text).split(/\r\n|\r|\n/);
+
+        // 文件以换行结尾时 split 会多出一个空元素，它不是真正的一行
+        if (lines.length > 1 && lines[lines.length - 1] === '') {
+            lines.pop();
+        }
+
         const kept = lines.slice(0, MAX_TEXT_LINES);
         const numbers = [];
 
@@ -116,15 +125,27 @@
 
         host.appendChild(el('div', { class: 'code-view' }, [
             el('pre', { class: 'code-gutter', text: numbers.join('\n') }),
-            el('pre', { class: 'code-body', text: kept.join('\n') })
+            el('pre', { class: 'code-body', html: highlightCode(kept.join('\n'), ext) })
         ]));
 
+        const notes = ['共 ' + lines.length + ' 行'];
+
         if (lines.length > kept.length) {
-            host.appendChild(el('p', {
-                class: 'preview-note',
-                text: '只显示前 ' + MAX_TEXT_LINES + ' 行，共 ' + lines.length + ' 行。完整内容请用系统程序打开。'
-            }));
+            notes.push('只显示前 ' + MAX_TEXT_LINES + ' 行，完整内容请用系统程序打开');
         }
+
+        host.appendChild(el('p', { class: 'preview-note code-stats', text: notes.join(' · ') }));
+    }
+
+    function highlightCode(text, ext) {
+        if (window.HarnessHighlight) {
+            return window.HarnessHighlight.highlight(text, ext);
+        }
+
+        return String(text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
     }
 
     function renderMarkdown(host, entry) {

@@ -45,6 +45,17 @@
     --err-soft: #fdecea;
     --info: #006ab1;
 
+    /* 语法高亮（VS Code Light+ 取值），供文件预览的代码视图使用 */
+    --syntax-comment: #008000;
+    --syntax-string: #a31515;
+    --syntax-number: #098658;
+    --syntax-keyword: #0000ff;
+    --syntax-type: #267f99;
+    --syntax-constant: #0070c1;
+    --syntax-variable: #001080;
+    --syntax-tag: #800000;
+    --syntax-attr: #e50000;
+
     /* 尺寸 */
     --titlebar-height: 32px;
     --activity-width: 48px;

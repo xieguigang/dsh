@@ -416,6 +416,35 @@ Public Module UiSmokeTest
                               filesPreviewInfo IsNot Nothing AndAlso filesPreviewInfo("iconsLoaded").GetValue(Of Integer)() > 0,
                               $"{filesPreviewInfo?("iconsLoaded")} loaded")
 
+            ' 6b2. 代码预览：高亮模块已加载且能正确转义尖括号
+            Dim highlightProbe As String = Await EvalAsync(webView, "
+                (() => {
+                    if (!window.HarnessHighlight) {
+                        return JSON.stringify({ loaded: false });
+                    }
+
+                    const html = window.HarnessHighlight.highlight('const a = ""<x>&""; // 注释', '.js');
+
+                    return JSON.stringify({
+                        loaded: true,
+                        keyword: html.indexOf('tok-keyword') >= 0,
+                        comment: html.indexOf('tok-comment') >= 0,
+                        escaped: html.indexOf('&lt;x&gt;') >= 0,
+                        raw: html.indexOf('<x>') >= 0
+                    });
+                })()")
+
+            Dim highlightInfo As JsonNode = JsonNode.Parse(If(highlightProbe, "null"))
+
+            failures += Check(report, "代码预览已启用语法高亮",
+                              highlightInfo IsNot Nothing AndAlso
+                              highlightInfo("loaded").GetValue(Of Boolean)() AndAlso
+                              highlightInfo("keyword").GetValue(Of Boolean)() AndAlso
+                              highlightInfo("comment").GetValue(Of Boolean)() AndAlso
+                              highlightInfo("escaped").GetValue(Of Boolean)() AndAlso
+                              Not highlightInfo("raw").GetValue(Of Boolean)(),
+                              highlightProbe)
+
             ' 6c. Office 端到端：工作区里若有 xlsx/docx/pptx，就逐个点开看预览
             Dim officeTargets As String = Await EvalAsync(webView, "
                 (() => {

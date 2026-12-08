@@ -1554,9 +1554,12 @@ dl.kv dd { margin: 0; word-break: break-all; }
     border-top: 1px solid var(--border);
 }
 
+/* 代码预览：flex 让正文与行号槽一起铺满 .preview-inner 的高度。
+   内容比容器高时由 .preview-inner 负责滚动，行号槽用 sticky 固定在左侧。 */
 .code-view {
     display: flex;
-    align-items: flex-start;
+    align-items: stretch;
+    flex: 1 0 auto;
     min-width: max-content;
     font-family: var(--font-mono);
     font-size: 12px;
@@ -1564,22 +1567,59 @@ dl.kv dd { margin: 0; word-break: break-all; }
 }
 
 .code-gutter {
+    position: sticky;
+    left: 0;
+    z-index: 1;
     flex: 0 0 auto;
     margin: 0;
-    padding: 12px 8px 12px 14px;
-    text-align: right;
-    color: var(--fg-faint);
-    background: var(--bg-subtle);
+    padding: 12px 10px 16px 14px;
+    border: 0;
     border-right: 1px solid var(--border);
+    border-radius: 0;
+    /* 覆盖主题里 pre 的 420px 上限与独立滚动条：整块代码由 .preview-inner 统一滚动 */
+    max-height: none;
+    overflow: visible;
+    text-align: right;
+    color: var(--fg-muted);
+    background: var(--bg-subtle);
     user-select: none;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
 }
 
 .code-body {
     flex: 1 1 auto;
     margin: 0;
-    padding: 12px 16px;
+    padding: 12px 16px 16px;
+    border: 0;
+    border-radius: 0;
+    max-height: none;
+    overflow: visible;
+    background: transparent;
     white-space: pre;
     tab-size: 4;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+}
+
+.code-body .tok-comment { color: var(--syntax-comment); }
+.code-body .tok-string { color: var(--syntax-string); }
+.code-body .tok-number { color: var(--syntax-number); }
+.code-body .tok-keyword { color: var(--syntax-keyword); }
+.code-body .tok-type { color: var(--syntax-type); }
+.code-body .tok-constant { color: var(--syntax-constant); }
+.code-body .tok-variable { color: var(--syntax-variable); }
+.code-body .tok-tag { color: var(--syntax-tag); }
+.code-body .tok-attr { color: var(--syntax-attr); }
+
+/* 代码预览底部的小结：总行数 / 截断说明 */
+.code-stats {
+    flex: 0 0 auto;
+    margin: 0;
+    border-top: 1px solid var(--border);
+    border-bottom: 0;
 }
 
 .sheet-tabs {

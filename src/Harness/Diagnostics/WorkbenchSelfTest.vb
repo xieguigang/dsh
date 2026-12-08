@@ -183,6 +183,7 @@ Public Module WorkbenchSelfTest
             "js\views\tools.js",
             "js\views\files.js",
             "js\preview\vendor.js",
+            "js\preview\highlight.js",
             "js\preview\preview.js"
         }
 
