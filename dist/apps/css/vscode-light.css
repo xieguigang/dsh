@@ -11,7 +11,6 @@
     --bg-sidebar: #f8f8f8;
     --bg-titlebar: #dddddd;
     --bg-activity: #2c2c32;
-    --bg-statusbar: #005fb8;
     --bg-hover: #e8e8e8;
     --bg-active: #e4e6f1;
     --bg-subtle: #f6f6f6;
@@ -48,7 +47,6 @@
 
     /* 尺寸 */
     --titlebar-height: 32px;
-    --statusbar-height: 22px;
     --activity-width: 48px;
     --sidebar-width: 300px;
     --radius: 2px;
@@ -337,19 +335,6 @@ textarea {
 .chip-warn { background: var(--warn-soft); color: var(--warn); }
 .chip-err { background: var(--err-soft); color: var(--err); }
 .chip-accent { background: var(--accent-soft); color: var(--accent); }
-
-.status-dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    margin-right: 5px;
-    border-radius: 50%;
-    background: var(--fg-faint);
-}
-
-.status-dot.ok { background: #8ee08a; }
-.status-dot.busy { background: #ffd166; }
-.status-dot.err { background: #ff8b7d; }
 
 @keyframes pulse {
     0% { opacity: 0.35; transform: scale(0.9); }

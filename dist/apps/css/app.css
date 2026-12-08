@@ -1,11 +1,12 @@
 /* ==========================================================================
    工作台布局与组件
-   五段式：伪标题栏 / 图标活动栏 / 内容侧边栏 / 主编辑区 / 状态栏
+   四段式：伪标题栏 / 图标活动栏 / 内容侧边栏 / 主编辑区
+   （状态栏由 WinForms 的 StatusStrip 承担，页面内不再渲染）
    ========================================================================== */
 
 .app {
     display: grid;
-    grid-template-rows: var(--titlebar-height) 1fr var(--statusbar-height);
+    grid-template-rows: var(--titlebar-height) 1fr;
     height: 100vh;
     min-width: 0;
 }
@@ -1066,26 +1067,7 @@ dl.kv dt { color: var(--fg-muted); }
 dl.kv dd { margin: 0; word-break: break-all; }
 
 /* ── 状态栏 ───────────────────────────────────────────────────────────── */
-
-.statusbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 0 10px;
-    font-size: var(--font-size-xs);
-    color: rgba(255, 255, 255, 0.92);
-    background: var(--bg-statusbar);
-    user-select: none;
-}
-
-.status-left,
-.status-right {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    min-width: 0;
-}
+/* 状态栏已迁移到 WinForms 的 StatusStrip；这里只保留视图中复用的小标记样式 */
 
 .status-item {
     display: inline-flex;
@@ -1097,7 +1079,7 @@ dl.kv dd { margin: 0; word-break: break-all; }
 }
 
 .status-item.clickable { cursor: pointer; }
-.status-item.clickable:hover { color: #fff; text-decoration: underline; }
+.status-item.clickable:hover { color: var(--accent); text-decoration: underline; }
 
 /* ── 工作区视图 ───────────────────────────────────────────────────────── */
 

@@ -52,12 +52,13 @@ Partial Class FormMain
         ' VisualStudioToolStripExtender1
         ' 
         VisualStudioToolStripExtender1.DefaultRenderer = Nothing
-        ' 
+        '
         ' StatusStrip1
         ' 
         StatusStrip1.Items.AddRange(New ToolStripItem() {ToolStripStatusLabel1, ToolStripStatusLabel2, ToolStripStatusLabelRightWorkspace, ToolStripStatusLabelRightTraffic})
         StatusStrip1.Location = New Point(0, 667)
         StatusStrip1.Name = "StatusStrip1"
+        StatusStrip1.ShowItemToolTips = True
         StatusStrip1.Size = New Size(1176, 22)
         StatusStrip1.TabIndex = 1
         StatusStrip1.Text = "StatusStrip1"
@@ -66,7 +67,7 @@ Partial Class FormMain
         ' 
         ToolStripStatusLabel1.Name = "ToolStripStatusLabel1"
         ToolStripStatusLabel1.Size = New Size(119, 17)
-        ToolStripStatusLabel1.Text = "ToolStripStatusLabel1"
+        ToolStripStatusLabel1.Text = "正在连接…"
         ' 
         ' ToolStripStatusLabel2
         ' 
@@ -78,13 +79,13 @@ Partial Class FormMain
         ' 
         ToolStripStatusLabelRightWorkspace.Name = "ToolStripStatusLabelRightWorkspace"
         ToolStripStatusLabelRightWorkspace.Size = New Size(73, 17)
-        ToolStripStatusLabelRightWorkspace.Text = "[Workspace]"
+        ToolStripStatusLabelRightWorkspace.Text = "无工作区"
         ' 
         ' ToolStripStatusLabelRightTraffic
         ' 
         ToolStripStatusLabelRightTraffic.Name = "ToolStripStatusLabelRightTraffic"
         ToolStripStatusLabelRightTraffic.Size = New Size(37, 17)
-        ToolStripStatusLabelRightTraffic.Text = "[0ctx]"
+        ToolStripStatusLabelRightTraffic.Text = "0 ctx · 0↑ 0↓"
         ' 
         ' FormMain
         ' 

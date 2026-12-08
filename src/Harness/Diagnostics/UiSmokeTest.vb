@@ -76,7 +76,8 @@ Public Module UiSmokeTest
             return 'started';
         })()"
 
-    Public Async Function Run(webView As WebView2, context As WorkbenchContext) As Task
+    Public Async Function Run(webView As WebView2, context As WorkbenchContext,
+                              Optional status As StatusBarPresenter = Nothing) As Task
         Dim report As New StringBuilder()
         Dim stamp As String = DateTime.Now.ToString("yyyyMMdd-HHmmss")
 
@@ -111,7 +112,7 @@ Public Module UiSmokeTest
                         editor: !!document.getElementById('editorBody'),
                         input: !!document.getElementById('chatInput'),
                         send: !!document.getElementById('chatSend'),
-                        statusbar: !!document.querySelector('.statusbar'),
+                        footerRemoved: !document.querySelector('.statusbar'),
                         skills: window.Harness ? window.Harness.state.skills.length : -1,
                         sessions: window.Harness ? window.Harness.state.sessions.length : -1,
                         welcome: (document.getElementById('chatStream') || {}).innerText
@@ -131,7 +132,13 @@ Public Module UiSmokeTest
             failures += Check(report, "技能清单已注入",
                               info IsNot Nothing AndAlso info("skills").GetValue(Of Integer)() > 0,
                               $"{info?("skills")} skills")
-            failures += Check(report, "状态栏已渲染", info IsNot Nothing AndAlso info("statusbar").GetValue(Of Boolean)(), "statusbar")
+            failures += Check(report, "页面内状态栏已移除",
+                              info IsNot Nothing AndAlso info("footerRemoved").GetValue(Of Boolean)(), "footer.statusbar")
+            failures += Check(report, "WinForms 状态栏已接管",
+                              status IsNot Nothing AndAlso
+                              Not String.IsNullOrWhiteSpace(status.LeftText) AndAlso
+                              Not String.IsNullOrWhiteSpace(status.TrafficText),
+                              If(status Is Nothing, "no presenter", $"{status.LeftText} | {status.TrafficText}"))
 
             If info IsNot Nothing Then
                 Call report.AppendLine()

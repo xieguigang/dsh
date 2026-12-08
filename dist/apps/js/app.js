@@ -16,16 +16,6 @@
         workspacePathText: document.getElementById('workspacePathText'),
         sessionTitle: document.getElementById('sessionTitle'),
         modelBadge: document.getElementById('modelBadge'),
-        statusConnection: document.getElementById('statusConnection'),
-        statusConnectionText: document.getElementById('statusConnectionText'),
-        statusModel: document.getElementById('statusModel'),
-        statusMode: document.getElementById('statusMode'),
-        statusPolicy: document.getElementById('statusPolicy'),
-        statusWorkspace: document.getElementById('statusWorkspace'),
-        statusBusy: document.getElementById('statusBusy'),
-        statusSpeed: document.getElementById('statusSpeed'),
-        statusTokens: document.getElementById('statusTokens'),
-        statusCache: document.getElementById('statusCache'),
         activityDot: document.getElementById('activitySkillDot'),
         backdrop: document.getElementById('permissionBackdrop'),
         permOperation: document.getElementById('permissionOperation'),
@@ -76,40 +66,6 @@
     // ==================================================================
     // 工具函数
     // ==================================================================
-
-    function policyLabel(policy) {
-        switch (policy) {
-            case 'Readonly': return '只读';
-            case 'FullControls': return '完全控制';
-            default: return '询问';
-        }
-    }
-
-    function modeLabel(mode) {
-        switch (mode) {
-            case 'Plan': return '计划';
-            case 'Ask': return '问答';
-            default: return '标准';
-        }
-    }
-
-    function modeDescription(mode) {
-        switch (mode) {
-            case 'Plan': return '先提问确认意图，再给出计划与待办清单，批准后才开始执行。';
-            case 'Ask': return '只读问答：只读取工作区文件来回答，不写文件、不执行脚本。';
-            default: return '直接开工；只有目标含糊时才提问确认方向。';
-        }
-    }
-
-    function baseName(path) {
-        if (!path) {
-            return '';
-        }
-
-        const parts = String(path).split(/[\\/]/).filter(Boolean);
-
-        return parts.length > 0 ? parts[parts.length - 1] : path;
-    }
 
     function toast(message, kind) {
         if (!message) {
@@ -228,68 +184,9 @@
         dom.modelBadge.textContent = model;
         dom.modelBadge.title = llm.provider || '';
 
-        dom.statusModel.textContent = model;
-        dom.statusMode.textContent = '模式：' + (session.modeLabel || modeLabel(session.mode));
-        dom.statusMode.title = modeDescription(session.mode);
-        dom.statusPolicy.textContent = '沙盒：' + policyLabel(session.effectiveSecurity || session.security || workspace.security);
-
-        dom.statusWorkspace.textContent = workspace.path ? baseName(workspace.path) : '无工作区';
-        dom.statusWorkspace.title = workspace.path || '';
-        dom.statusWorkspace.classList.toggle('clickable', Boolean(workspace.path));
-
-        const busy = Boolean(session.busy) ||
-            (window.HarnessViews.chat && window.HarnessViews.chat.isLive());
-
-        dom.statusBusy.hidden = !busy;
-
-        const tokens = session.contextTokens || 0;
-        dom.statusTokens.textContent = D.fmtNumber(tokens) + ' ctx · ' +
-            D.fmtNumber(session.promptTokens || 0) + '↑ ' + D.fmtNumber(session.completionTokens || 0) + '↓';
-        dom.statusTokens.title = '上下文估算 token / 累计输入 / 累计输出';
-
-        const usage = state.usage || session.usage || {};
-        const lastTurn = usage.lastTurn || {};
-        const live = state.liveUsage;
-
-        if (session.cacheSupported && session.cacheHitRate > 0) {
-            dom.statusCache.hidden = false;
-            dom.statusCache.textContent = '缓存命中 ' + Math.round(session.cacheHitRate * 100) + '%';
-            dom.statusCache.title = '命中 ' + D.fmtNumber(usage.cacheHitTokens || 0) +
-                ' / 未命中 ' + D.fmtNumber(usage.cacheMissTokens || 0);
-        } else {
-            dom.statusCache.hidden = true;
-        }
-
-        const speed = live && live.tokensPerSecond ? live.tokensPerSecond : (lastTurn.tokensPerSecond || 0);
-
-        if (speed > 0) {
-            dom.statusSpeed.hidden = false;
-            dom.statusSpeed.textContent = speed.toFixed(1) + ' tok/s' + (live ? '（估算）' : '');
-            dom.statusSpeed.title = live
-                ? '生成中的估算速度，回合结束后换成精确值'
-                : '上一轮的输出速度：' + D.fmtNumber(lastTurn.completionTokens || 0) + ' tokens / ' +
-                  D.fmtDuration(lastTurn.streamMs || 0) + ' 流式时长';
-        } else {
-            dom.statusSpeed.hidden = true;
-        }
-
         const enabledSkills = (state.skills || []).filter(function (skill) { return skill.enabled; }).length;
         dom.activityDot.textContent = String(enabledSkills);
         dom.activityDot.title = enabledSkills + ' 个技能已启用';
-
-        const connection = dom.statusConnection;
-        const dot = connection.querySelector('.status-dot');
-
-        if (state.initError) {
-            dot.className = 'status-dot err';
-            dom.statusConnectionText.textContent = '宿主未连接';
-        } else if (busy) {
-            dot.className = 'status-dot busy';
-            dom.statusConnectionText.textContent = '生成中';
-        } else {
-            dot.className = 'status-dot ok';
-            dom.statusConnectionText.textContent = '已连接';
-        }
 
         document.querySelectorAll('.activity').forEach(function (button) {
             button.classList.toggle('active', button.dataset.view === state.view);
@@ -882,12 +779,6 @@
         button.addEventListener('click', function () { switchView(button.dataset.view); });
     });
 
-    dom.statusWorkspace.addEventListener('click', function () {
-        if (state.workspace && state.workspace.path) {
-            call('workspace.reveal', { target: 'workspace' }).catch(fail);
-        }
-    });
-
     document.getElementById('permissionDeny').addEventListener('click', function () { resolvePermission('deny'); });
     document.getElementById('permissionAllow').addEventListener('click', function () { resolvePermission('allow'); });
     document.getElementById('permissionUpgrade').addEventListener('click', function () { resolvePermission('upgrade'); });
@@ -1010,9 +901,7 @@
         applySnapshot: applySnapshot,
         reloadTranscript: reloadTranscript,
         chooseWorkspace: chooseWorkspace,
-        switchView: switchView,
-        modeLabel: modeLabel,
-        modeDescription: modeDescription
+        switchView: switchView
     };
 
     window.harnessFocusInput = focusInput;

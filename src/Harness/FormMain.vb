@@ -30,6 +30,7 @@ Public Class FormMain
     Dim _bridge As WebBridge
     Dim _resource As AppResourceServer
     Dim _router As CommandRouter
+    Dim _status As StatusBarPresenter
     Dim _smoke As Boolean
     Dim _smokeStarted As Boolean
     Dim _navigationIssued As Boolean
@@ -100,6 +101,14 @@ Public Class FormMain
 
         Call WorkbenchLog.Write("startup", $"backend ready {_startupWatch.ElapsedMilliseconds}ms")
 
+        ' 状态栏由 WinForms 侧渲染：数值取自宿主运行态，刷新由出站事件驱动
+        _status = New StatusBarPresenter(_context, StatusStrip1, ToolStripStatusLabel1,
+                                         ToolStripStatusLabel2, ToolStripStatusLabelRightWorkspace,
+                                         ToolStripStatusLabelRightTraffic)
+        AddHandler _bridge.EventPushed, AddressOf _status.Observe
+        AddHandler _status.WorkspaceClicked, AddressOf OnStatusWorkspaceClicked
+        Call _status.Refresh()
+
         Try
             Dim core As CoreWebView2 = WebView21.CoreWebView2
 
@@ -163,6 +172,8 @@ Public Class FormMain
 
         Try
             If Not e.IsSuccess Then
+                _status?.MarkFailed()
+
                 System.Diagnostics.Debug.WriteLine($"[web] navigation failed: {e.WebErrorStatus}")
 
                 Return
@@ -170,13 +181,14 @@ Public Class FormMain
 
             ' 页面已能收发消息：从这里开始权限请求才会被送到弹窗，而不是直接判拒绝
             _bridge?.MarkDocumentReady()
+            _status?.MarkConnected()
 
             Await WebView21.CoreWebView2.ExecuteScriptAsync("window.harnessFocusInput && window.harnessFocusInput();")
 
             ' --smoke：页面就绪后自动跑一遍界面冒烟测试，结束后自行退出
             If _smoke AndAlso Not _smokeStarted AndAlso _context IsNot Nothing Then
                 _smokeStarted = True
-                Await UiSmokeTest.Run(WebView21, _context)
+                Await UiSmokeTest.Run(WebView21, _context, _status)
             End If
         Catch ex As Exception
             System.Diagnostics.Debug.WriteLine($"[web] post navigation hook failed: {ex.Message}")
@@ -189,6 +201,8 @@ Public Class FormMain
 
         Try
             If e.ProcessFailedKind = CoreWebView2ProcessFailedKind.BrowserProcessExited Then
+                _status?.MarkFailed()
+
                 Call MessageBox.Show(
                     "WebView2 浏览器进程已退出，请重启工作台。会话记录已保存在工作区的 .harness 目录下。",
                     "Harness Agent 工作台",
@@ -199,7 +213,35 @@ Public Class FormMain
         End Try
     End Sub
 
+    ''' <summary>点击状态栏上的工作区名称：复用已有的 <c>workspace.reveal</c> 命令打开资源管理器。</summary>
+    Private Async Sub OnStatusWorkspaceClicked(sender As Object, e As EventArgs)
+        If _router Is Nothing OrElse _context Is Nothing OrElse String.IsNullOrWhiteSpace(_context.Workspace) Then
+            Return
+        End If
+
+        Try
+            Await _router.DispatchAsync("workspace.reveal", "{""target"":""workspace""}")
+        Catch ex As Exception
+            Call WorkbenchLog.Write("ui", $"workspace reveal failed: {ex.Message}")
+        End Try
+    End Sub
+
     Private Sub FormMain_FormClosing(sender As Object, e As FormClosingEventArgs) Handles Me.FormClosing
+        ' 先摘掉状态栏观察者，再关通道（运行时的收尾会继续推送事件）
+        Try
+            If _bridge IsNot Nothing AndAlso _status IsNot Nothing Then
+                RemoveHandler _bridge.EventPushed, AddressOf _status.Observe
+            End If
+        Catch
+        End Try
+
+        Try
+            If _status IsNot Nothing Then
+                RemoveHandler _status.WorkspaceClicked, AddressOf OnStatusWorkspaceClicked
+            End If
+        Catch
+        End Try
+
         ' 顺序很重要：先停推送，再关运行时（运行时的收尾会写日志）
         Try
             If _bridge IsNot Nothing Then
@@ -239,9 +281,9 @@ Public Class FormMain
     End Sub
 
     ''' <summary>
-    ''' 盖一层与主题同色的启动画面：背景取 <c>--bg-sidebar</c>，顶部取
-    ''' <c>--bg-titlebar</c>，底部取 <c>--bg-statusbar</c>，因此真正页面出现时
-    ''' 三个色块的位置与颜色都对得上，观感是一次填充而不是换屏。
+    ''' 盖一层与主题同色的启动画面：背景取 <c>--bg-sidebar</c>，顶部取 <c>--bg-titlebar</c>，
+    ''' 因此真正页面出现时色块的位置与颜色都对得上，观感是一次填充而不是换屏。
+    ''' 底部不需要再画一条：真正的 <c>StatusStrip1</c> 就在窗体底部，会透过启动画面显示。
     ''' </summary>
     Private Sub ShowLoadingOverlay()
         If _loading IsNot Nothing Then
@@ -257,12 +299,6 @@ Public Class FormMain
             .Dock = DockStyle.Top,
             .Height = 32,
             .BackColor = Color.FromArgb(221, 221, 221)
-        }
-
-        Dim statusbar As New Panel With {
-            .Dock = DockStyle.Bottom,
-            .Height = 22,
-            .BackColor = Color.FromArgb(0, 95, 184)
         }
 
         _loadingTitle = New Label With {
@@ -300,7 +336,6 @@ Public Class FormMain
         Call _loading.Controls.Add(_loadingStatus)
         Call _loading.Controls.Add(_loadingTrack)
         Call _loading.Controls.Add(titlebar)
-        Call _loading.Controls.Add(statusbar)
         Call Me.Controls.Add(_loading)
         Call _loading.BringToFront()
 

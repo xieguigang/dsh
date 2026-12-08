@@ -123,6 +123,12 @@ Public Class WebBridge
         End Try
     End Sub
 
+    ''' <summary>
+    ''' 每条出站事件都会经过这里，<paramref name="payloadJson"/> 是事件载荷原文。
+    ''' 供宿主侧界面（如 WinForms 状态栏）镜像运行态；订阅者只读，不得回写通道。
+    ''' </summary>
+    Public Event EventPushed(name As String, payloadJson As String)
+
     ''' <summary>向页面推送一个事件，<paramref name="payload"/> 会被序列化成 JSON。</summary>
     Public Sub Push(name As String, Optional payload As Object = Nothing)
         Call PushJson(name, If(payload Is Nothing, "{}", BridgeProtocol.Serialize(payload)))
@@ -133,6 +139,14 @@ Public Class WebBridge
         If _closed Then
             Return
         End If
+
+        ' 页面还没挂上监听时推送会丢失，但宿主侧观察者仍应看到这条事件
+        Try
+            RaiseEvent EventPushed(name, If(payloadJson, "{}"))
+        Catch ex As Exception
+            ' 观察者是纯展示层，绝不能因为它让生成线程报错
+            Call Console.Error.WriteLine($"[bridge] event observer failed: {name}: {ex.Message}")
+        End Try
 
         Call Post(BridgeProtocol.Envelope(
             BridgeProtocol.KindEvent,
