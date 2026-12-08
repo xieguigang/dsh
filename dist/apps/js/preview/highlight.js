@@ -141,7 +141,10 @@
         '.css': 'css', '.scss': 'css', '.less': 'css',
         '.yaml': 'yaml', '.yml': 'yaml', '.toml': 'yaml', '.env': 'yaml', '.gitignore': 'yaml',
         '.ini': 'ini', '.cfg': 'ini', '.conf': 'ini', '.properties': 'ini',
-        '.xml': 'xml', '.xaml': 'xml', '.xsd': 'xml', '.xsl': 'xml', '.xslt': 'xml', '.svg': 'xml'
+        '.xml': 'xml', '.xaml': 'xml', '.xsd': 'xml', '.xsl': 'xml', '.xslt': 'xml', '.svg': 'xml',
+        '.slnx': 'xml', '.vbproj': 'xml', '.csproj': 'xml', '.fsproj': 'xml', '.vcxproj': 'xml',
+        '.vcproj': 'xml', '.props': 'xml', '.targets': 'xml', '.nuspec': 'xml', '.config': 'xml',
+        '.resx': 'xml', '.user': 'xml', '.filters': 'xml', '.ruleset': 'xml'
     };
 
     function escapeHtml(text) {

@@ -445,6 +445,37 @@ Public Module UiSmokeTest
                               Not highlightInfo("raw").GetValue(Of Boolean)(),
                               highlightProbe)
 
+            ' 6b3. 未知扩展名：按内容嗅探文本，含 NUL 的判为二进制
+            Dim textProbe As String = Await EvalAsync(webView, "
+                (() => {
+                    if (!window.HarnessTextFile) {
+                        return JSON.stringify({ loaded: false });
+                    }
+
+                    const ascii = new Uint8Array([0x41, 0x0A, 0x42]);
+                    const binary = new Uint8Array([0x89, 0x50, 0x00, 0x01, 0x02]);
+
+                    const a = window.HarnessTextFile.probe(ascii);
+                    const b = window.HarnessTextFile.probe(binary);
+
+                    return JSON.stringify({
+                        loaded: true,
+                        text: a.text,
+                        encoding: a.encoding,
+                        binary: b.text
+                    });
+                })()")
+
+            Dim textInfo As JsonNode = JsonNode.Parse(If(textProbe, "null"))
+
+            failures += Check(report, "未知扩展名可按内容识别文本",
+                              textInfo IsNot Nothing AndAlso
+                              textInfo("loaded").GetValue(Of Boolean)() AndAlso
+                              textInfo("text").GetValue(Of Boolean)() AndAlso
+                              textInfo("encoding").ToString() = "utf-8" AndAlso
+                              Not textInfo("binary").GetValue(Of Boolean)(),
+                              textProbe)
+
             ' 6c. Office 端到端：工作区里若有 xlsx/docx/pptx，就逐个点开看预览
             Dim officeTargets As String = Await EvalAsync(webView, "
                 (() => {

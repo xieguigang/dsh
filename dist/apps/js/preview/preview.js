@@ -29,7 +29,26 @@
         '.vb', '.vbs', '.cs', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.ps1', '.psm1',
         '.sh', '.bash', '.zsh', '.bat', '.cmd', '.r', '.rb', '.go', '.rs', '.java', '.sql', '.css',
         '.scss', '.less', '.toml', '.env', '.gitignore', '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp',
-        '.kt', '.swift', '.scala', '.dart', '.xaml', '.xsd', '.xsl', '.properties'];
+        '.kt', '.swift', '.scala', '.dart', '.xaml', '.xsd', '.xsl', '.properties',
+        // Visual Studio / MSBuild：统一按 XML 源码预览
+        '.slnx', '.vbproj', '.csproj', '.fsproj', '.vcxproj', '.vcproj', '.props', '.targets',
+        '.nuspec', '.config', '.resx', '.user', '.filters', '.ruleset',
+        // 纯文本的工程与仓库元数据
+        '.sln', '.rproj', '.gitmodules', '.gitattributes', '.editorconfig'];
+
+    /** 没有扩展名（或点开头）的约定文件名，按文本预览。 */
+    const TEXT_NAMES = [
+        // R 包与常见项目元数据
+        'namespace', 'description', 'license', 'licence', 'copying', 'notice',
+        'authors', 'contributors', 'codeowners', 'md5',
+        'readme', 'changelog', 'changes', 'news', 'version', 'todo', 'install',
+        // 构建脚本
+        'makefile', 'dockerfile', 'rakefile', 'gemfile', 'vagrantfile', 'procfile',
+        // git / 编辑器约定文件
+        '.gitignore', '.gitmodules', '.gitattributes', '.gitkeep', '.mailmap',
+        '.npmignore', '.dockerignore', '.editorconfig', '.rbuildignore', '.rprofile',
+        '.renviron', '.prettierrc', '.eslintrc', '.babelrc', '.npmrc', '.yarnrc'
+    ];
 
     // ==================================================================
     // 入口
@@ -77,7 +96,7 @@
             return renderDelimited(host, entry, ext);
         }
 
-        if (TEXT_EXT.indexOf(ext) >= 0) {
+        if (TEXT_EXT.indexOf(ext) >= 0 || isTextName(entry)) {
             return renderText(host, entry, ext);
         }
 
@@ -85,7 +104,12 @@
             return renderUnsupported(host, entry, '旧版二进制 Office 格式没有内置预览器');
         }
 
-        return renderUnsupported(host, entry, '这类文件没有内置预览器');
+        return renderUnknown(host, entry);
+    }
+
+    /** 约定文件名（LICENSE / NAMESPACE / Makefile…）即使没有扩展名也按文本预览。 */
+    function isTextName(entry) {
+        return TEXT_NAMES.indexOf(String(entry.name || '').toLowerCase()) >= 0;
     }
 
     // ==================================================================
@@ -146,6 +170,31 @@
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;');
+    }
+
+    /**
+     * 未登记的扩展名：先按内容判断是不是文本（BOM / 控制字符 / UTF-8 / GB18030），
+     * 是文本就用和 .txt 相同的代码视图展示，否则维持「无法在页面内预览」。
+     */
+    function renderUnknown(host, entry) {
+        if ((entry.size || 0) > MAX_TEXT_BYTES) {
+            return renderUnsupported(host, entry, '这类文件没有内置预览器，且超过 2 MB，不做内容识别');
+        }
+
+        note(host, '正在识别文件内容…');
+
+        fetchBuffer(entry.path).then(function (buffer) {
+            const decoded = window.HarnessTextFile ? window.HarnessTextFile.read(buffer) : null;
+
+            if (!decoded) {
+                return renderUnsupported(host, entry, '按内容判断这是二进制文件，无法在页面内预览');
+            }
+
+            D.clear(host);
+            appendLines(host, decoded.text, entry.ext || extOf(entry.name));
+        }).catch(function (error) {
+            fail(host, entry, error);
+        });
     }
 
     function renderMarkdown(host, entry) {
