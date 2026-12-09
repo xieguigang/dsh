@@ -42,6 +42,7 @@
     <Project Path="../../LLMs/src/Ollama/Ollama.vbproj">
       <Platform Solution="*|x64" Project="x64" />
     </Project>
+    <Project Path="../../LLMs/src/ScriptHost/ScriptHost.vbproj" />
   </Folder>
   <Project Path="Harness/HarnessDev.vbproj">
     <Platform Solution="*|x64" Project="x64" />
