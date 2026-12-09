@@ -732,6 +732,17 @@ Public Module WorkbenchSelfTest
                 Return
             End If
 
+            ' create_skill 只在新加的“创建技能”模式注册
+            Call session.SetMode(WorkMode.SkillAuthoring)
+
+            Call Check("create_skill session switched to authoring mode",
+                       session.Mode = WorkMode.SkillAuthoring AndAlso String.IsNullOrEmpty(session.BuildError),
+                       session.BuildError)
+
+            If Not String.IsNullOrEmpty(session.BuildError) Then
+                Return
+            End If
+
             Dim prompt As String =
                 "Create a new workbench skill by following the build-skills skill. " &
                 "Call load_skill('build-skills') first and follow its execution flow. " &
