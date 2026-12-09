@@ -1,4 +1,5 @@
-﻿Imports Microsoft.Web.WebView2.Core
+﻿Imports System.ComponentModel
+Imports Microsoft.Web.WebView2.Core
 
 Public Class FormWorkPage
 
@@ -432,5 +433,9 @@ Public Class FormWorkPage
     Private Sub OnLoadingWatchdog(sender As Object, e As EventArgs)
         Call WorkbenchLog.Write("startup", "navigation did not complete within 15s; revealing the web view")
         Call RevealWebView()
+    End Sub
+
+    Private Sub FormWorkPage_Closing(sender As Object, e As CancelEventArgs) Handles Me.Closing
+        e.Cancel = True
     End Sub
 End Class
