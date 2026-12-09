@@ -8,6 +8,12 @@
     const D = window.HarnessDom;
     const el = D.el;
 
+    /** Windows 资源管理器右键菜单的注册状态（异步加载，不进全局 state）。 */
+    const integration = {
+        data: null,
+        loading: false
+    };
+
     // ==================================================================
     // 侧边栏
     // ==================================================================
@@ -56,6 +62,8 @@
         D.clear(host);
 
         const llm = state.llm || {};
+
+        loadIntegration(false);
 
         const view = el('div', { class: 'editor-body' });
 
@@ -216,6 +224,54 @@
 
         scroll.appendChild(summarySection);
 
+        // Windows 资源管理器右键菜单
+        const integrationInfo = integration.data || {};
+        const integrationSection = el('div', { class: 'section', id: 'integrationSection' });
+        let integrationChip = 'chip-outline';
+        let integrationText = integration.loading ? '读取中…' : '未注册';
+
+        if (integrationInfo.registered) {
+            integrationChip = integrationInfo.current ? 'chip-ok' : 'chip-warn';
+            integrationText = integrationInfo.current ? '已注册' : '需更新（指向旧路径）';
+        }
+
+        integrationSection.appendChild(el('div', { class: 'section-title' }, [
+            el('span', { text: 'Windows 资源管理器右键菜单' }),
+            el('span', { class: 'actions' }, [
+                el('span', {
+                    class: 'chip ' + integrationChip,
+                    text: integrationText
+                }),
+                el('button', {
+                    class: 'icon-button', title: '重新读取注册状态',
+                    onclick: function () { loadIntegration(true); }
+                }, [el('span', { text: '⟳' })])
+            ])
+        ]));
+
+        integrationSection.appendChild(el('div', { class: 'integration-command mono wrap' }, [
+            el('span', { text: integrationInfo.command || integrationInfo.expected || '—' })
+        ]));
+
+        integrationSection.appendChild(el('div', { class: 'form-actions' }, [
+            el('button', {
+                class: 'btn btn-primary',
+                onclick: function () { registerExplorerMenu(); }
+            }, ['注册右键菜单']),
+            el('button', {
+                class: 'btn btn-outline',
+                onclick: function () { unregisterExplorerMenu(); }
+            }, ['取消注册'])
+        ]));
+
+        integrationSection.appendChild(el('div', {
+            class: 'inline-hint',
+            style: { marginTop: '10px' },
+            text: '注册到 HKCU\\Software\\Classes 下的 Directory\\shell（文件夹）、Directory\\Background（文件夹空白处）与 Drive（磁盘根目录）。只写当前用户，不需要管理员权限；点击菜单会启动一个新的 HarnessDev 进程，并以该文件夹作为工作区打开它最近的一条会话（没有会话时自动新建）。'
+        }));
+
+        scroll.appendChild(integrationSection);
+
         // 配置文件一览
         const files = el('div', { class: 'section' });
         files.appendChild(el('div', { class: 'section-title' }, [el('span', { text: '配置文件位置' })]));
@@ -240,6 +296,56 @@
         const parts = String(path).split(/[\\/]/);
 
         return parts.length <= 2 ? path : '…\\' + parts.slice(-2).join('\\');
+    }
+
+    function loadIntegration(force) {
+        if (integration.loading) {
+            return;
+        }
+
+        if (integration.data && !force) {
+            return;
+        }
+
+        integration.loading = true;
+
+        window.Harness.call('integration.status')
+            .then(function (data) {
+                integration.data = data || {};
+                integration.loading = false;
+
+                if (window.Harness.state.view === 'settings') {
+                    window.Harness.render();
+                }
+            })
+            .catch(function (error) {
+                integration.loading = false;
+                window.Harness.fail(error);
+            });
+    }
+
+    function registerExplorerMenu() {
+        const H = window.Harness;
+
+        H.call('integration.register', {})
+            .then(function (status) {
+                integration.data = status || {};
+                H.toast('已注册资源管理器右键菜单', 'ok');
+                H.render();
+            })
+            .catch(H.fail);
+    }
+
+    function unregisterExplorerMenu() {
+        const H = window.Harness;
+
+        H.call('integration.unregister', {})
+            .then(function (status) {
+                integration.data = status || {};
+                H.toast('已移除资源管理器右键菜单', 'ok');
+                H.render();
+            })
+            .catch(H.fail);
     }
 
     function save(provider, model, key, target, summaryProvider, summaryModel, summaryKey) {

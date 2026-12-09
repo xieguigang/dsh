@@ -2147,3 +2147,24 @@ dl.kv dd { margin: 0; word-break: break-all; }
     white-space: normal;
     line-height: 1.45;
 }
+
+/* Windows 资源管理器右键菜单：命令预览 */
+.integration-command {
+    margin: 4px 0 8px;
+    padding: 8px 10px;
+    background: var(--bg-code);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: var(--fg-muted);
+}
+
+.section-title .actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-transform: none;
+    letter-spacing: 0;
+}

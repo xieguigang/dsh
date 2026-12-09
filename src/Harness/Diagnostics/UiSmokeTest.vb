@@ -591,7 +591,9 @@ Public Module UiSmokeTest
                     return JSON.stringify({
                         provider: provider ? provider.value : null,
                         model: (document.getElementById('cfgModel')||{}).value,
-                        save: !!document.querySelector('#editorBody .btn-primary')
+                        save: !!document.querySelector('#editorBody .btn-primary'),
+                        integration: !!document.getElementById('integrationSection'),
+                        integrationButtons: document.querySelectorAll('#integrationSection button').length
                     });
                 })()")
 
@@ -605,6 +607,11 @@ Public Module UiSmokeTest
             failures += Check(report, "设置视图有保存按钮",
                               settingsInfo IsNot Nothing AndAlso settingsInfo("save").GetValue(Of Boolean)(),
                               "btn-primary")
+            failures += Check(report, "设置视图有资源管理器右键菜单区域",
+                              settingsInfo IsNot Nothing AndAlso
+                              settingsInfo("integration").GetValue(Of Boolean)() AndAlso
+                              settingsInfo("integrationButtons").GetValue(Of Integer)() >= 2,
+                              $"{settingsInfo?("integrationButtons")} buttons")
 
             ' 7. 默认档位（AskPermission）下的完整回合：弹窗出现 → 自动批准 → 脚本执行成功
             Call context.SetSecurity(SecurityPolicy.AskPermission)

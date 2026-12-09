@@ -134,6 +134,8 @@ Public Module WorkbenchSelfTest
 
         Call RunSection("15. 标题与目录索引", Sub() TestSummaryIndex(workspace))
 
+        Call RunSection("16. 资源管理器右键菜单", Sub() TestExplorerIntegration(workspace))
+
         Call Section("结论")
         Call _report.AppendLine($"- 断言：{_checks} 条，失败 {_failures} 条")
         Call _report.AppendLine($"- DebugAudit 记录的失败计数：{DebugAudit.FailureCount}")
@@ -1322,6 +1324,71 @@ Public Module WorkbenchSelfTest
 
         Call Check("rename marks the title as user", reread IsNot Nothing AndAlso reread.TitleSource = "user",
                    If(reread Is Nothing, "null", reread.TitleSource))
+    End Sub
+
+    ' ========================================================================
+    ' 16. 资源管理器右键菜单
+    ' ========================================================================
+
+    Private Sub TestExplorerIntegration(workspace As String)
+        Dim exe As String = ExplorerContextMenu.CurrentExePath()
+        Dim expected As String = """" & exe & """ --open ""%1"""
+
+        Call Check("explorer command points at the exe",
+                   exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase),
+                   exe)
+        Call Check("explorer command quotes the path",
+                   ExplorerContextMenu.BuildCommand(exe, "%1") = expected,
+                   ExplorerContextMenu.BuildCommand(exe, "%1"))
+
+        If ExplorerContextMenu.IsRegistered() Then
+            Call Check("explorer menu points at this exe", ExplorerContextMenu.IsCurrent(), ExplorerContextMenu.ReadCommand(ExplorerContextMenu.FolderKey))
+        End If
+
+        Dim full As String = IO.Path.GetFullPath(workspace)
+
+        Call Check("command line finds --open target",
+                   CommandLineOptions.FindOpenTarget(New String() {"HarnessDev.exe", "--open", workspace}) = full,
+                   Nothing)
+        Call Check("command line finds --open= target",
+                   CommandLineOptions.FindOpenTarget(New String() {"HarnessDev.exe", "--open=" & workspace}) = full,
+                   Nothing)
+        Call Check("command line accepts a bare folder",
+                   CommandLineOptions.FindOpenTarget(New String() {"HarnessDev.exe", workspace}) = full,
+                   Nothing)
+        Call Check("command line ignores diagnostic flags",
+                   CommandLineOptions.FindOpenTarget(New String() {"HarnessDev.exe", "--selftest", "--quick"}) Is Nothing,
+                   Nothing)
+
+        Dim quoted As String = ChrW(34) & workspace & ChrW(34)
+
+        Call Check("command line strips surrounding quotes",
+                   CommandLineOptions.NormalizeTarget(quoted) = full,
+                   quoted)
+        Call Check("command line rejects a missing folder",
+                   CommandLineOptions.NormalizeTarget(IO.Path.Combine(workspace, "does-not-exist")) Is Nothing,
+                   Nothing)
+
+        ' 注册表往返：已经注册过就保持用户现状，只验证状态可读
+        If ExplorerContextMenu.IsRegistered() Then
+            Call Check("explorer menu already registered", True, "left untouched")
+
+            Return
+        End If
+
+        Dim errorMessage As String = Nothing
+
+        Try
+            errorMessage = ExplorerContextMenu.Register(exe)
+
+            Call Check("explorer menu registers", errorMessage Is Nothing, If(errorMessage, ""))
+            Call Check("explorer menu reports registered", ExplorerContextMenu.IsRegistered(), Nothing)
+            Call Check("explorer menu points at this exe", ExplorerContextMenu.IsCurrent(), Nothing)
+        Finally
+            Call ExplorerContextMenu.Unregister()
+        End Try
+
+        Call Check("explorer menu unregisters", Not ExplorerContextMenu.IsRegistered(), Nothing)
     End Sub
 
     ''' <summary>跑一个小节；小节内部抛异常时记一条失败，而不是中断整份报告。</summary>

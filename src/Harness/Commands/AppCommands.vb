@@ -232,6 +232,39 @@ Public Module AppCommands
                 Return BridgeProtocol.Ok(BridgeProtocol.J("file", configFile))
             End Function)
 
+        ' 资源管理器右键菜单：注册 / 取消注册 / 查询状态
+        Call router.Register("integration.status",
+            Function(args As JsonObject) As String
+                Return BridgeProtocol.Ok(ExplorerContextMenu.Status())
+            End Function)
+
+        Call router.Register("integration.register",
+            Function(args As JsonObject) As String
+                Dim exePath As String = BridgeProtocol.Str(args, "exe")
+                Dim errorMessage As String = ExplorerContextMenu.Register(exePath)
+
+                If errorMessage IsNot Nothing Then
+                    Return BridgeProtocol.Fail(errorMessage)
+                End If
+
+                Call bridge.Push(BridgeProtocol.EventStatus, BridgeProtocol.J("reason", "integration.changed"))
+
+                Return BridgeProtocol.Ok(ExplorerContextMenu.Status())
+            End Function)
+
+        Call router.Register("integration.unregister",
+            Function(args As JsonObject) As String
+                Dim errorMessage As String = ExplorerContextMenu.Unregister()
+
+                If errorMessage IsNot Nothing Then
+                    Return BridgeProtocol.Fail(errorMessage)
+                End If
+
+                Call bridge.Push(BridgeProtocol.EventStatus, BridgeProtocol.J("reason", "integration.changed"))
+
+                Return BridgeProtocol.Ok(ExplorerContextMenu.Status())
+            End Function)
+
     End Sub
 
 End Module

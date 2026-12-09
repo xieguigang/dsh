@@ -35,6 +35,8 @@ Public Class FormMain
     Dim _smokeStarted As Boolean
     Dim _navigationIssued As Boolean
     Dim _startupWatch As Stopwatch
+    ''' <summary>命令行传入的工作区（资源管理器右键菜单的 --open）。</summary>
+    Dim _openTarget As String
 
     Dim _loading As Panel
     Dim _loadingTitle As Label
@@ -52,6 +54,13 @@ Public Class FormMain
 
         _smoke = args.Any(Function(a) String.Equals(a, "--smoke", StringComparison.OrdinalIgnoreCase))
         _startupWatch = Stopwatch.StartNew()
+
+        ' 资源管理器右键菜单：HarnessDev.exe --open "G:\some\folder"
+        _openTarget = CommandLineOptions.FindOpenTarget(args)
+
+        If Not String.IsNullOrEmpty(_openTarget) Then
+            Call WorkbenchLog.Write("startup", $"open target from command line: {_openTarget}")
+        End If
 
         Call WorkbenchLog.Write("startup", "form load")
 
@@ -151,8 +160,18 @@ Public Class FormMain
             Call LogCommands.Register(router, context)
         Call WorkspaceCommands.Register(router, context)
 
-        ' 恢复上次工作区同样是纯文件 IO：扫会话目录、读 state.json、准备 AgentSession
-        Call context.RestoreLastWorkspace()
+        ' 恢复上次工作区同样是纯文件 IO：扫会话目录、读 state.json、准备 AgentSession。
+        ' 从资源管理器右键菜单启动时，改为直接打开命令行指定的文件夹（已有会话则续用最近一条）。
+        If Not String.IsNullOrEmpty(_openTarget) Then
+            Dim openError As String = context.OpenWorkspace(_openTarget)
+
+            If openError IsNot Nothing Then
+                Call WorkbenchLog.Write("startup", $"cannot open '{_openTarget}': {openError}")
+                Call context.RestoreLastWorkspace()
+            End If
+        Else
+            Call context.RestoreLastWorkspace()
+        End If
 
         _bridge = bridge
         _context = context
