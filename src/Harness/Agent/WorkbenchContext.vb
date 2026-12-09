@@ -247,6 +247,15 @@ Public Class WorkbenchContext
             Return $"cannot prepare the .harness folder inside '{full}': {ex.Message}"
         End Try
 
+        ' 把 .harness 排除在 git 之外：只在工作区本来就有 .gitignore 时追加，重复打开不会重复写入
+        Try
+            If GitRepository.EnsureHarnessIgnored(full) Then
+                Call WorkbenchLog.Write("git", $"added .harness/ to {IO.Path.Combine(full, ".gitignore")}")
+            End If
+        Catch ex As Exception
+            Call WorkbenchLog.Write("git", $"cannot update .gitignore in '{full}': {ex.Message}")
+        End Try
+
         _store = New SessionStore(full)
         _logs = New ToolCallLogReader(full)
         _settings = New ToolSettings(full)

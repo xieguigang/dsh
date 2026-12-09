@@ -790,7 +790,7 @@
 
     document.addEventListener('keydown', function (event) {
         if (event.ctrlKey && !event.shiftKey && !event.altKey) {
-            const map = { '1': 'chat', '2': 'workspace', '3': 'skills', '4': 'logs', '5': 'settings', '6': 'files', '7': 'tools' };
+            const map = { '1': 'chat', '2': 'workspace', '3': 'skills', '4': 'logs', '5': 'settings', '6': 'files', '7': 'tools', '8': 'git' };
 
             if (map[event.key]) {
                 event.preventDefault();

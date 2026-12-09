@@ -122,7 +122,7 @@ Public Module UiSmokeTest
             Dim info As JsonNode = JsonNode.Parse(If(skeleton, "null"))
 
             failures += Check(report, "前端骨架已加载", info IsNot Nothing AndAlso info("harness").GetValue(Of Boolean)(), skeleton)
-            failures += Check(report, "六个活动栏视图", info IsNot Nothing AndAlso info("activity").GetValue(Of Integer)() = 6, $"{info?("activity")}")
+            failures += Check(report, "八个活动栏视图", info IsNot Nothing AndAlso info("activity").GetValue(Of Integer)() = 8, $"{info?("activity")}")
             failures += Check(report, "侧边栏与主编辑区存在",
                               info IsNot Nothing AndAlso info("sidebar").GetValue(Of Boolean)() AndAlso info("editor").GetValue(Of Boolean)(),
                               "sidebar/editor")
@@ -659,11 +659,57 @@ Public Module UiSmokeTest
 
             Dim modeInfo As JsonNode = JsonNode.Parse(If(modeProbe, "null"))
 
+            Dim modeLabels As JsonArray = If(modeInfo IsNot Nothing, TryCast(modeInfo("labels"), JsonArray), Nothing)
+            Dim hasCreateSkill As Boolean = modeLabels IsNot Nothing AndAlso
+                                            modeLabels.Any(Function(node As JsonNode) node IsNot Nothing AndAlso
+                                                                                       node.ToString() = "创建技能")
+
             failures += Check(report, "会话视图有四个工作模式",
                               modeInfo IsNot Nothing AndAlso
                               modeInfo("count").GetValue(Of Integer)() = 4 AndAlso
-                              modeInfo("labels").ToString().IndexOf("创建技能", StringComparison.Ordinal) >= 0,
+                              hasCreateSkill,
                               modeProbe)
+
+            ' 6e. Git 视图：入口存在，切换后侧栏与主区都能渲染
+            Dim gitProbe As String = Await EvalAsync(webView, "
+                (() => {
+                    window.Harness.switchView('git');
+
+                    return JSON.stringify({
+                        view: window.Harness.state.view,
+                        button: !!document.querySelector('.activity[data-view=""git""]'),
+                        mounted: !!window.HarnessViews.git
+                    });
+                })()")
+
+            Dim gitInfo As JsonNode = JsonNode.Parse(If(gitProbe, "null"))
+
+            failures += Check(report, "Git 视图已注册",
+                              gitInfo IsNot Nothing AndAlso
+                              gitInfo("view").ToString() = "git" AndAlso
+                              gitInfo("button").GetValue(Of Boolean)() AndAlso
+                              gitInfo("mounted").GetValue(Of Boolean)(),
+                              gitProbe)
+
+            Await Task.Delay(900)
+
+            Dim gitRender As String = Await EvalAsync(webView, "
+                (() => JSON.stringify({
+                    sidebar: ((document.getElementById('sidebarBody') || {}).textContent || '').trim(),
+                    editor: ((document.getElementById('editorBody') || {}).textContent || '').trim(),
+                    summaries: document.querySelectorAll('.git-summary').length,
+                    commits: document.querySelectorAll('#sidebarBody .git-commit').length
+                }))()")
+
+            Dim gitRenderInfo As JsonNode = JsonNode.Parse(If(gitRender, "null"))
+
+            failures += Check(report, "Git 视图内容已渲染",
+                              gitRenderInfo IsNot Nothing AndAlso
+                              gitRenderInfo("sidebar").ToString().Length > 0 AndAlso
+                              gitRenderInfo("editor").ToString().Length > 0,
+                              gitRender)
+
+            Await EvalAsync(webView, "(() => { window.Harness.switchView('chat'); return 'ok'; })()")
 
             ' 7. 默认档位（AskPermission）下的完整回合：弹窗出现 → 自动批准 → 脚本执行成功
             Call context.SetSecurity(SecurityPolicy.AskPermission)

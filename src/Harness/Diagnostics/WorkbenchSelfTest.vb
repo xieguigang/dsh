@@ -136,6 +136,8 @@ Public Module WorkbenchSelfTest
 
         Call RunSection("16. 资源管理器右键菜单", Sub() TestExplorerIntegration(workspace))
 
+        Call RunSection("17. Git 仓库与 .harness 忽略", Sub() TestGit(workspace))
+
         Call Section("结论")
         Call _report.AppendLine($"- 断言：{_checks} 条，失败 {_failures} 条")
         Call _report.AppendLine($"- DebugAudit 记录的失败计数：{DebugAudit.FailureCount}")
@@ -185,6 +187,7 @@ Public Module WorkbenchSelfTest
             "js\views\logs.js",
             "js\views\settings.js",
             "js\views\tools.js",
+            "js\views\git.js",
             "js\views\files.js",
             "js\preview\vendor.js",
             "js\preview\highlight.js",
@@ -1478,6 +1481,129 @@ Public Module WorkbenchSelfTest
 
         Call Check("explorer menu unregisters", Not ExplorerContextMenu.IsRegistered(), Nothing)
     End Sub
+
+    ''' <summary>
+    ''' Git 支持：.gitignore 的 .harness 规则（只在已有文件上追加、幂等），
+    ''' 以及真实 git init 之后的 status / log 读取。
+    ''' </summary>
+    Private Sub TestGit(workspace As String)
+        Dim probe As String = IO.Path.Combine(workspace, "git-probe")
+
+        Call Directory.CreateDirectory(probe)
+
+        ' 没有 .gitignore 时不新建文件
+        Dim created As Boolean = GitRepository.EnsureHarnessIgnored(probe)
+        Call Check("gitignore is not created from scratch",
+                   Not created AndAlso Not IO.File.Exists(IO.Path.Combine(probe, ".gitignore")),
+                   probe)
+
+        Dim ignore As String = IO.Path.Combine(probe, ".gitignore")
+
+        Call IO.File.WriteAllText(ignore, "bin/" & vbCrLf & "obj/" & vbCrLf, New UTF8Encoding(False))
+
+        Dim appended As Boolean = GitRepository.EnsureHarnessIgnored(probe)
+        Dim text As String = IO.File.ReadAllText(ignore)
+
+        Call Check("harness is appended to .gitignore",
+                   appended AndAlso text.Contains(".harness/"),
+                   text.Replace(vbCrLf, "|"))
+        Call Check("gitignore keeps its existing rules",
+                   text.Contains("bin/") AndAlso text.Contains("obj/"),
+                   text.Replace(vbCrLf, "|"))
+
+        Dim again As Boolean = GitRepository.EnsureHarnessIgnored(probe)
+        Dim rules As Integer = IO.File.ReadAllLines(ignore).Count(
+            Function(line As String) line.Trim().TrimEnd("/"c, "\"c) = ".harness")
+
+        Call Check("gitignore update is idempotent",
+                   Not again AndAlso rules = 1, $"{rules} rules")
+
+        ' 已经手写了 .harness 规则时不再追加
+        Call IO.File.WriteAllText(ignore, ".harness/" & vbLf & "bin/" & vbLf, New UTF8Encoding(False))
+
+        Call Check("existing harness rule is respected",
+                   Not GitRepository.EnsureHarnessIgnored(probe), ignore)
+
+        ' 真正初始化一个仓库，验证仓库探测与空仓库的历史
+        Dim init As GitResult = GitRunner.Run(probe, New String() {"init", "-q"})
+
+        If Not init.Success Then
+            Dim reason As String = If(init.Failure, init.ErrorText).Trim()
+
+            Call Info("git 命令不可用，跳过仓库读取用例：" &
+                      If(reason.Length <= 160, reason, reason.Substring(0, 160)))
+
+            Return
+        End If
+
+        Dim status As JsonObject = GitRepository.Status(probe)
+
+        Call Check("status detects an initialized repository",
+                   BridgeProtocol.Bool(status, "repo"), status?.ToJsonString())
+
+        Dim log As JsonObject = GitRepository.Log(probe, 10)
+        Dim commits As JsonArray = TryCast(log("commits"), JsonArray)
+
+        Call Check("empty repository has no commits",
+                   commits IsNot Nothing AndAlso commits.Count = 0, log?.ToJsonString())
+
+        Dim rejected As JsonObject = GitRepository.Commit(probe, "../../etc")
+
+        Call Check("commit rejects a non-hash argument",
+                   Not String.IsNullOrWhiteSpace(BridgeProtocol.Str(rejected, "error")),
+                   rejected?.ToJsonString())
+
+        ' 造一次真实提交，验证 log 与 commit 详情的解析
+        Call IO.File.WriteAllText(IO.Path.Combine(probe, "hello.txt"), "hello" & vbCrLf, New UTF8Encoding(False))
+
+        Call GitRunner.Run(probe, New String() {"add", "-A"})
+
+        Dim commitRun As GitResult = GitRunner.Run(probe, New String() {
+            "-c", "user.name=Harness SelfTest",
+            "-c", "user.email=selftest@example.com",
+            "-c", "commit.gpgsign=false",
+            "commit", "-q", "-m", "selftest commit"
+        })
+
+        If Not commitRun.Success Then
+            Call Info("无法创建测试提交，跳过详情用例：" & ShortenText(commitRun.ErrorText, 160))
+
+            Return
+        End If
+
+        Dim history As JsonObject = GitRepository.Log(probe, 10)
+        Dim historyCommits As JsonArray = TryCast(history("commits"), JsonArray)
+
+        Call Check("log lists the new commit",
+                   historyCommits IsNot Nothing AndAlso historyCommits.Count = 1,
+                   history?.ToJsonString())
+
+        If historyCommits Is Nothing OrElse historyCommits.Count = 0 Then
+            Return
+        End If
+
+        Dim first As JsonObject = TryCast(historyCommits(0), JsonObject)
+        Dim hash As String = BridgeProtocol.Str(first, "hash")
+        Dim detail As JsonObject = GitRepository.Commit(probe, hash)
+        Dim detailFiles As JsonArray = TryCast(detail("files"), JsonArray)
+        Dim hasHello As Boolean = detailFiles IsNot Nothing AndAlso
+                                  detailFiles.Any(Function(node As JsonNode)
+                                                      Return node IsNot Nothing AndAlso
+                                                             BridgeProtocol.Str(TryCast(node, JsonObject), "path") = "hello.txt"
+                                                  End Function)
+
+        Call Check("commit detail parses the changed file", hasHello, detail?.ToJsonString())
+
+        Call Check("commit detail keeps the message",
+                   BridgeProtocol.Str(detail, "message").Contains("selftest commit"),
+                   detail?.ToJsonString())
+    End Sub
+
+    Private Function ShortenText(text As String, limit As Integer) As String
+        Dim oneLine As String = If(text, "").Replace(vbCrLf, " ").Replace(vbLf, " ").Trim()
+
+        Return If(oneLine.Length <= limit, oneLine, oneLine.Substring(0, limit))
+    End Function
 
     ''' <summary>跑一个小节；小节内部抛异常时记一条失败，而不是中断整份报告。</summary>
     Private Sub RunSection(title As String, action As Action)

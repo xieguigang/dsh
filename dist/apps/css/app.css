@@ -2245,3 +2245,86 @@ dl.kv dd { margin: 0; word-break: break-all; }
     background: var(--bg-subtle);
     color: var(--fg-muted);
 }
+
+/* ══ Git 视图 ═══════════════════════════════════════════════════════ */
+
+.git-summary {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-subtle);
+}
+
+.git-branch {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--font-size-sm);
+}
+
+.git-branch-icon { color: var(--accent); }
+
+.git-summary-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: var(--font-size-xs);
+}
+
+.git-commit .list-item-title { flex: 1 1 auto; min-width: 0; }
+
+.git-hash {
+    flex: none;
+    font-size: var(--font-size-xs);
+    color: var(--fg-faint);
+}
+
+.git-refs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 2px;
+}
+
+.git-ref {
+    max-width: 100%;
+    padding: 0 6px;
+    overflow: hidden;
+    font-size: 10px;
+    color: var(--accent);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: var(--accent-soft);
+    border-radius: 8px;
+}
+
+.git-detail { padding: 14px 18px 28px; }
+
+.git-detail dl.kv { margin-bottom: 12px; }
+
+.git-detail dl.kv dd { word-break: break-all; }
+
+.git-parent + .git-parent { margin-left: 10px; }
+
+.git-message {
+    margin: 0 0 14px;
+    padding: 12px 14px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    max-height: none;
+    overflow: auto;
+}
+
+.git-file-summary { margin-bottom: 6px; }
+
+.git-files th.num,
+.git-files td.num { text-align: right; white-space: nowrap; }
+
+.git-files td.mono { word-break: break-all; }
