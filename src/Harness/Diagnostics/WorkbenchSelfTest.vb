@@ -6,6 +6,8 @@ Imports Harness
 Imports Harness.SkillSystem
 Imports Microsoft.VisualBasic.ApplicationServices.Debugging
 Imports Ollama
+Imports Ollama.JSON.FunctionCall
+Imports ScriptHost
 
 ''' <summary>
 ''' <c>--selftest</c> 无头自检：不打开窗口，按顺序验证工作台的每一条链路，
@@ -137,6 +139,8 @@ Public Module WorkbenchSelfTest
         Call RunSection("16. 资源管理器右键菜单", Sub() TestExplorerIntegration(workspace))
 
         Call RunSection("17. Git 仓库与 .harness 忽略", Sub() TestGit(workspace))
+
+        Call RunSection("18. JavaScript 脚本工具", Sub() TestScriptTools(workspace, catalog))
 
         Call Section("结论")
         Call _report.AppendLine($"- 断言：{_checks} 条，失败 {_failures} 条")
@@ -1597,6 +1601,19 @@ Public Module WorkbenchSelfTest
         Call Check("commit detail keeps the message",
                    BridgeProtocol.Str(detail, "message").Contains("selftest commit"),
                    detail?.ToJsonString())
+
+        Dim diff As JsonObject = GitRepository.Diff(probe, hash, "hello.txt")
+        Dim diffText As String = BridgeProtocol.Str(diff, "diff")
+
+        Call Check("diff contains the added line",
+                   diffText.Contains("+hello") AndAlso BridgeProtocol.Bool(diff, "exists"),
+                   ShortenText(diffText, 200))
+
+        Dim outside As JsonObject = GitRepository.Diff(probe, hash, "../outside.txt")
+
+        Call Check("diff rejects a path outside the workspace",
+                   Not String.IsNullOrWhiteSpace(BridgeProtocol.Str(outside, "error")),
+                   outside?.ToJsonString())
     End Sub
 
     Private Function ShortenText(text As String, limit As Integer) As String
@@ -1604,6 +1621,125 @@ Public Module WorkbenchSelfTest
 
         Return If(oneLine.Length <= limit, oneLine, oneLine.Substring(0, limit))
     End Function
+
+    ''' <summary>
+    ''' JavaScript 脚本工具：JSDoc 解析、目录注册、schema 生成、参数默认值与执行。
+    ''' </summary>
+    Private Sub TestScriptTools(workspace As String, catalog As SkillCatalog)
+        Dim folder As String = ScriptToolRegistry.FolderOf(workspace)
+
+        Call Directory.CreateDirectory(folder)
+
+        Dim scriptFile As String = IO.Path.Combine(folder, "selftest_echo.js")
+
+        Call File.WriteAllText(scriptFile, "
+/**
+ * 回显一段文本。
+ *
+ * @param {string} text 要回显的文本。
+ * @param {number} [times=1] 重复次数。
+ */
+function selftest_echo(text, times) {
+    return text + ' x' + times;
+}
+", New UTF8Encoding(False))
+
+        Call ScriptToolRegistry.Refresh(workspace)
+
+        Dim item As ToolDescriptor = ToolCatalog.Find("selftest_echo")
+
+        Call Check("script tool appears in the catalog",
+                   item IsNot Nothing AndAlso item.Source = ToolCatalog.SourceScript,
+                   If(item Is Nothing, "null", item.Source & " / " & item.Category))
+        Call Check("script tool parameters come from JSDoc",
+                   item IsNot Nothing AndAlso item.Parameters.Count = 2 AndAlso
+                   item.Parameters(0).Name = "text" AndAlso item.Parameters(0).Required AndAlso
+                   item.Parameters(0).Type = "string" AndAlso
+                   Not item.Parameters(1).Required AndAlso item.Parameters(1).DefaultValue = "1" AndAlso
+                   item.Parameters(1).Type = "number",
+                   If(item Is Nothing, "null", String.Join("; ", item.Parameters.Select(
+                       Function(p As ToolParameter) $"{p.Name}/{p.Type}/req={p.Required}/def={If(p.DefaultValue, "")}"))))
+
+        Dim settings As New ToolSettings(workspace)
+
+        Call Check("script tool is registered for the model",
+                   settings.EffectiveEnabled(WorkMode.Standard).Contains("selftest_echo"), Nothing)
+
+        Dim tool As ScriptedTool = ScriptToolRegistry.Find("selftest_echo")
+        Dim model As FunctionModel = ScriptToolRegistry.ModelFor(tool)
+
+        Call Check("script tool schema keeps the JSDoc description",
+                   model IsNot Nothing AndAlso model.description.Contains("回显") AndAlso
+                   model.parameters.properties.ContainsKey("text") AndAlso
+                   model.parameters.required.Contains("text"),
+                   If(model Is Nothing, "null", model.description))
+
+        ' 真正装配一个会话，确认真实注册进 LLM 客户端的函数清单里也有它
+        If catalog IsNot Nothing Then
+            Dim store As New SessionStore(workspace)
+            Dim meta As SessionMeta = store.Create("selftest-script", SecurityPolicy.FullControls)
+            Dim sink As Action(Of String, Object) = Sub(name As String, payload As Object)
+                                                         ' 无头自检不转发事件
+                                                     End Sub
+            Dim broker As New PermissionBroker(sink, Function() False)
+            Dim config As New LLMConfig With {.provider = "ollama", .model = "selftest-model"}
+            Dim scriptSessionSettings As New ToolSettings(workspace)
+            Dim session As New AgentSession(store, meta, SecurityPolicy.FullControls, config, "selftest.ini",
+                                            catalog, sink, broker, settings:=scriptSessionSettings)
+
+            Try
+                Call Check("script tool session builds", session.EnsureBuilt(), session.BuildError)
+
+                If String.IsNullOrEmpty(session.BuildError) Then
+                    Dim registered As HashSet(Of String) = RegisteredToolNames(session.Client)
+
+                    Call Check("script tool is registered on the llm client",
+                               registered.Contains("selftest_echo"), String.Join(", ", registered))
+                End If
+            Finally
+                Try
+                    session.Close()
+                Catch
+                End Try
+            End Try
+        End If
+
+        Dim result As String = ScriptToolRuntime.Execute(
+            tool, New Dictionary(Of String, String) From {{"text", "hi"}, {"times", "3"}}, workspace)
+
+        Call Check("script tool runs with arguments", result = "hi x3", result)
+
+        Dim fallback As String = ScriptToolRuntime.Execute(
+            tool, New Dictionary(Of String, String) From {{"text", "hi"}}, workspace)
+
+        Call Check("script tool uses the JSDoc default", fallback = "hi x1", fallback)
+
+        Call Check("script syntax errors are reported",
+                   ScriptToolLoader.CheckSyntax("function bad(") IsNot Nothing, Nothing)
+
+        ' 同名工具：后来的文件应被忽略并记录一条错误
+        Dim duplicate As String = IO.Path.Combine(folder, "duplicate.js")
+
+        Call File.WriteAllText(duplicate,
+                               "/** 重名函数。 */" & vbCrLf & "function selftest_echo() { return 'dup'; }",
+                               New UTF8Encoding(False))
+
+        Dim parsed As ScriptToolParseResult = ScriptToolLoader.LoadFolder(folder)
+
+        Call Check("duplicate script tool names are rejected",
+                   parsed.Errors.Any(Function(message As String) message.Contains("重复")) AndAlso
+                   parsed.Tools.Where(Function(entry As ScriptedTool) entry.Name = "selftest_echo").Count() = 1,
+                   String.Join(" | ", parsed.Errors))
+
+        ' 清理：不把测试脚本留在工作区里
+        Try
+            Call File.Delete(duplicate)
+            Call File.Delete(scriptFile)
+        Catch
+        End Try
+
+        Call ScriptToolRegistry.Clear()
+    End Sub
 
     ''' <summary>跑一个小节；小节内部抛异常时记一条失败，而不是中断整份报告。</summary>
     Private Sub RunSection(title As String, action As Action)

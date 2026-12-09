@@ -7,6 +7,7 @@ Imports Harness
 Imports Harness.Logging
 Imports Ollama
 Imports Ollama.JSON.FunctionCall
+Imports ScriptHost
 
 ''' <summary>
 ''' 一个会话的运行时：把「LLM 客户端 + 沙盒 + 技能 + 上下文记忆 + 两份日志」装配在一起。
@@ -293,6 +294,15 @@ Public Class AgentSession
                     Call tools.RegisterWorkbenchTool(llm, model, PlanBackend(model.name))
                 Next
             End If
+
+            ' 用户自定义的 JavaScript 工具：只在工作区启用、且当前模式允许时注册
+            For Each scriptTool As ScriptedTool In ScriptToolRegistry.Snapshot()
+                If Not enabled.Contains(scriptTool.Name) Then
+                    Continue For
+                End If
+
+                Call tools.RegisterScriptTool(llm, ScriptToolRegistry.ModelFor(scriptTool), scriptTool)
+            Next
 
             ' 未注册 / 被禁用的工具给模型一条可读的解释，而不是引擎默认的 "not registered"
             Dim modeName As String = WorkModes.ToText(_mode)

@@ -58,8 +58,12 @@ Public Module ToolCommands
                     Return BridgeProtocol.Fail($"the tool '{name}' does not exist")
                 End If
 
-                If Not String.Equals(item.Source, ToolCatalog.SourceSandbox, StringComparison.OrdinalIgnoreCase) Then
-                    Return BridgeProtocol.Fail("only sandbox tools can be switched here; skill tools follow the skill enable switch")
+                Dim scriptable As Boolean =
+                    String.Equals(item.Source, ToolCatalog.SourceSandbox, StringComparison.OrdinalIgnoreCase) OrElse
+                    String.Equals(item.Source, ToolCatalog.SourceScript, StringComparison.OrdinalIgnoreCase)
+
+                If Not scriptable Then
+                    Return BridgeProtocol.Fail("only sandbox and script tools can be switched here; skill tools follow the skill enable switch")
                 End If
 
                 Dim enabled As Boolean = BridgeProtocol.Bool(args, "enabled", True)
@@ -109,6 +113,8 @@ Public Module ToolCommands
             "modeLabel", WorkModes.Label(mode),
             "modeDescription", WorkModes.Describe(mode),
             "skillToolsEnabled", If(context.Settings Is Nothing, True, context.Settings.SkillToolsEnabled),
+            "scriptErrors", ToArray(ScriptToolRegistry.Errors()),
+            "scriptFolder", ScriptToolRegistry.FolderOf(context.Workspace),
             "effectiveCount", effective.Count,
             "enabledCount", enabledCount,
             "total", tools.Count,
@@ -141,12 +147,15 @@ Public Module ToolCommands
             "readonlySafe", item.ReadonlySafe,
             "destructive", item.Destructive,
             "effective", effective.Contains(item.Name),
-            "togglable", String.Equals(item.Source, ToolCatalog.SourceSandbox, StringComparison.OrdinalIgnoreCase),
+            "togglable", String.Equals(item.Source, ToolCatalog.SourceSandbox, StringComparison.OrdinalIgnoreCase) OrElse
+                         String.Equals(item.Source, ToolCatalog.SourceScript, StringComparison.OrdinalIgnoreCase),
+            "editable", String.Equals(item.Source, ToolCatalog.SourceScript, StringComparison.OrdinalIgnoreCase),
+            "scriptPath", item.ScriptPath,
             "mode", WorkModes.ToText(mode),
             "parameters", parameters)
     End Function
 
-    Private Function ToArray(names As List(Of String)) As JsonArray
+    Private Function ToArray(names As IEnumerable(Of String)) As JsonArray
         Dim array As New JsonArray()
 
         For Each name As String In names

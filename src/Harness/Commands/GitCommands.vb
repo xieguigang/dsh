@@ -50,5 +50,21 @@ Public Module GitCommands
 
                 Return Task.Run(Function() BridgeProtocol.OkNode(GitRepository.Commit(workspace, hash)))
             End Function)
+        Call router.Register("git.diff",
+            Function(args As JsonObject) As Task(Of String)
+                Dim workspace As String = context.Workspace
+                Dim hash As String = BridgeProtocol.Str(args, "hash")
+                Dim path As String = BridgeProtocol.Str(args, "path")
+
+                If String.IsNullOrWhiteSpace(workspace) Then
+                    Return Task.FromResult(BridgeProtocol.Fail("no workspace is open"))
+                End If
+
+                If String.IsNullOrWhiteSpace(hash) OrElse String.IsNullOrWhiteSpace(path) Then
+                    Return Task.FromResult(BridgeProtocol.Fail("a commit hash and a file path are required"))
+                End If
+
+                Return Task.Run(Function() BridgeProtocol.OkNode(GitRepository.Diff(workspace, hash, path)))
+            End Function)
     End Sub
 End Module

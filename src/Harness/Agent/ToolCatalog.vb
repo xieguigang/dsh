@@ -3,6 +3,7 @@ Imports System.Reflection
 Imports Harness
 Imports Ollama
 Imports Ollama.JSON.FunctionCall
+Imports ScriptHost
 
 ''' <summary>工具函数的一个参数。</summary>
 Public Class ToolParameter
@@ -37,6 +38,9 @@ Public Class ToolDescriptor
     ''' <summary>是否可能改动工作区或执行代码（界面用来标红提示）。</summary>
     Public Property Destructive As Boolean
 
+    ''' <summary>脚本来源的工具所对应的 .js 文件；其它来源为 Nothing。</summary>
+    Public Property ScriptPath As String
+
     Public Property Parameters As New List(Of ToolParameter)()
 
 End Class
@@ -57,6 +61,8 @@ Public Module ToolCatalog
     Public Const SourceSandbox As String = "sandbox"
     Public Const SourceSkill As String = "skill"
     Public Const SourceWorkbench As String = "workbench"
+    ''' <summary>用户用 JavaScript 写的自定义工具（ScriptHost）。</summary>
+    Public Const SourceScript As String = "script"
 
     Public Const CategoryFiles As String = "文件"
     Public Const CategoryExecute As String = "执行"
@@ -65,6 +71,7 @@ Public Module ToolCatalog
     Public Const CategoryWeb As String = "网络"
     Public Const CategorySkills As String = "技能"
     Public Const CategoryWorkbench As String = "工作台"
+    Public Const CategoryScript As String = "脚本"
 
     ''' <summary>
     ''' 沙盒工具表。刻意不含 <c>create_skill</c>：它在 <c>Sandbox</c> 与技能宿主里各有一套实现，
@@ -141,6 +148,16 @@ Public Module ToolCatalog
         Return All().FirstOrDefault(Function(item) String.Equals(item.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))
     End Function
 
+    ''' <summary>
+    ''' 丢弃目录缓存。工作区脚本变动（新增 / 删除 / 保存）后调用，
+    ''' 下一次 <see cref="All"/> 会重新合并脚本工具。
+    ''' </summary>
+    Public Sub Invalidate()
+        SyncLock _sync
+            _all = Nothing
+        End SyncLock
+    End Sub
+
     ''' <summary>默认禁用的工具名（写入 <c>.harness\tools.json</c>）。</summary>
     Public Function DefaultDisabled() As String()
         Return DefaultDisabledNames.ToArray()
@@ -158,7 +175,7 @@ Public Module ToolCatalog
 
     ''' <summary>按分类分组，保持目录里稳定的顺序。</summary>
     Public Function Groups() As List(Of String)
-        Dim order As String() = {CategoryFiles, CategoryExecute, CategoryJobs, CategoryChat, CategoryWeb, CategorySkills, CategoryWorkbench}
+        Dim order As String() = {CategoryFiles, CategoryExecute, CategoryJobs, CategoryChat, CategoryWeb, CategorySkills, CategoryWorkbench, CategoryScript}
         Dim result As New List(Of String)()
 
         For Each groupName As String In order
@@ -207,7 +224,37 @@ Public Module ToolCatalog
             End If
         Next
 
+        ' 用户自定义的 JavaScript 工具：说明与参数来自 JSDoc（脚本作者自己维护）
+        For Each tool As ScriptedTool In ScriptToolRegistry.Snapshot()
+            Call result.Add(FromScript(tool))
+        Next
+
         Return result
+    End Function
+
+    ''' <summary>把脚本工具转成工具浏览器的条目。</summary>
+    Private Function FromScript(tool As ScriptedTool) As ToolDescriptor
+        Dim item As New ToolDescriptor With {
+            .Name = tool.Name,
+            .Source = SourceScript,
+            .Category = CategoryScript,
+            .Summary = tool.Description,
+            .ReadonlySafe = False,
+            .Destructive = True,
+            .ScriptPath = tool.FilePath
+        }
+
+        For Each parameter As ScriptedToolParameter In tool.Parameters
+            Call item.Parameters.Add(New ToolParameter With {
+                .Name = parameter.Name,
+                .Type = parameter.Type,
+                .Description = parameter.Description,
+                .DefaultValue = parameter.DefaultValue,
+                .Required = parameter.Required
+            })
+        Next
+
+        Return item
     End Function
 
     ''' <summary>从工具类型上的方法特性构造描述（与工具真正注册时使用的 schema 同源）。</summary>

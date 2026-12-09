@@ -2328,3 +2328,131 @@ dl.kv dd { margin: 0; word-break: break-all; }
 .git-files td.num { text-align: right; white-space: nowrap; }
 
 .git-files td.mono { word-break: break-all; }
+
+/* ══ Git：变更文件与 diff ═══════════════════════════════════════════ */
+
+.git-file-row { cursor: pointer; }
+
+.git-file-row:hover { background: var(--bg-hover); }
+
+.git-file-row.active { background: var(--bg-active); }
+
+.git-file-link {
+    color: var(--accent);
+    cursor: pointer;
+}
+
+.git-file-link:hover { text-decoration: underline; }
+
+.git-file-hint {
+    margin: 4px 0 8px;
+    font-size: var(--font-size-xs);
+}
+
+.diff-view { padding: 0 0 16px; }
+
+/* 覆盖主题里 pre 的边框、420px 上限与内边距；宽度取内容宽度，短 diff 也铺满视口 */
+.diff-body {
+    margin: 0;
+    padding: 8px 0;
+    min-width: 100%;
+    width: max-content;
+    border: 0;
+    border-radius: 0;
+    max-height: none;
+    overflow: visible;
+    background: transparent;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre;
+    tab-size: 4;
+}
+
+.diff-line {
+    display: block;
+    padding: 0 16px;
+}
+
+.diff-add { background: rgba(46, 160, 67, 0.13); }
+
+.diff-del { background: rgba(248, 81, 73, 0.13); }
+
+.diff-hunk {
+    background: var(--accent-soft);
+    color: var(--fg-muted);
+}
+
+.diff-file { color: var(--fg-faint); }
+
+.diff-meta { color: var(--fg-faint); }
+
+.diff-note {
+    color: var(--fg-faint);
+    font-style: italic;
+}
+
+/* ══ 脚本工具（ScriptHost） ═════════════════════════════════════════ */
+
+.script-panel {
+    margin: 10px 0 6px;
+    padding: 10px 12px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+
+.script-panel-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.script-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 4px 0;
+}
+
+.script-editor {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    gap: 8px;
+    padding: 12px 16px 16px;
+}
+
+.script-editor-input {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    resize: none;
+    padding: 10px 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    tab-size: 4;
+    color: var(--fg);
+    background: var(--bg-editor);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    white-space: pre;
+    overflow: auto;
+}
+
+.script-editor-input:focus {
+    outline: 1px solid var(--border-focus);
+    outline-offset: 1px;
+}
+
+.script-editor-error {
+    background: var(--err-soft);
+    color: var(--err);
+    border-bottom: 1px solid var(--err);
+}
+
+.sidebar-note.warn { color: var(--warn); }

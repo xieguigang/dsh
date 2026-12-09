@@ -16,15 +16,37 @@
         loading: false,
         error: null,
         expanded: new Set(),   // 展开的树节点（"src:sandbox" / "src:sandbox|cat:文件"）
-        expandedReady: false
+        expandedReady: false,
+        workspace: null,
+        editor: null,          // 正在编辑的脚本：{ file, source, error, saving, loading, isNew }
+        confirmDelete: null    // 等待二次确认的脚本工具名
     };
 
     /** 树的第一层：工具来源。沙盒排在最前，符合「沙盒 function tool 浏览器」的定位。 */
     const SOURCES = [
         { key: 'sandbox', label: '沙盒工具' },
         { key: 'skill', label: '技能工具' },
-        { key: 'workbench', label: '工作台工具' }
+        { key: 'workbench', label: '工作台工具' },
+        { key: 'script', label: '脚本工具' }
     ];
+
+    /** 新建脚本时的模板：演示 JSDoc、参数与可用的全局对象。 */
+    const SCRIPT_TEMPLATE = [
+        '/**',
+        ' * 说明这个工具做什么、什么时候使用。',
+        ' *',
+        ' * @param {string} folder 相对工作区的目录，例如 "src"。',
+        ' * @param {number} [limit=10] 最多返回多少项。',
+        ' * @returns {string} 返回给模型的文本或 JSON。',
+        ' */',
+        'function new_tool(folder, limit) {',
+        "    const target = path.join(harness.workspace, folder || '.');",
+        '    const names = fs.readdirSync(target).slice(0, Number(limit) || 10);',
+        '',
+        "    return folder + ' 下前 ' + names.length + ' 项：' + names.join(', ');",
+        '}',
+        ''
+    ].join('\n');
 
     // ==================================================================
     // 数据
@@ -102,7 +124,7 @@
     }
 
     function normalSource(source) {
-        return source === 'skill' || source === 'workbench' ? source : 'sandbox';
+        return source === 'skill' || source === 'workbench' || source === 'script' ? source : 'sandbox';
     }
 
     function sourceLabel(source) {
@@ -182,7 +204,13 @@
             return;
         }
 
-        // 工作区换了：缓存目录立刻作废，树的折叠状态也回到默认
+        // 工作区换了：缓存目录立刻作废，树的折叠状态与正在编辑的脚本也回到默认
+        if (local.workspace !== state.workspace.path) {
+            local.workspace = state.workspace.path;
+            local.editor = null;
+            local.confirmDelete = null;
+        }
+
         if (local.data && local.data.workspace !== state.workspace.path) {
             local.data = null;
             local.selected = null;
@@ -195,6 +223,12 @@
         host.appendChild(el('div', { class: 'sidebar-header' }, [
             el('span', { text: '工具 / Tools' }),
             el('span', { class: 'actions' }, [
+                el('button', {
+                    class: 'icon-button',
+                    id: 'toolsNewScript',
+                    title: '新建 JavaScript 工具函数',
+                    onclick: function () { startCreate(); }
+                }, [el('span', { text: '＋' })]),
                 el('button', {
                     class: 'icon-button',
                     title: '重新读取工具目录',
@@ -237,6 +271,16 @@
         }
 
         host.appendChild(content);
+
+        const scriptErrors = (local.data && local.data.scriptErrors) || [];
+
+        if (scriptErrors.length > 0) {
+            host.appendChild(el('p', { class: 'sidebar-note warn', text: '脚本解析问题 ' + scriptErrors.length + ' 条' }));
+
+            scriptErrors.slice(0, 3).forEach(function (message) {
+                host.appendChild(el('p', { class: 'sidebar-note faint', text: message }));
+            });
+        }
 
         if (local.data) {
             host.appendChild(el('p', { class: 'sidebar-note' }, [
@@ -435,6 +479,11 @@
             return;
         }
 
+        if (local.editor) {
+            host.appendChild(renderScriptEditor());
+            return;
+        }
+
         const tool = find(local.selected);
 
         if (!tool) {
@@ -459,14 +508,15 @@
 
         return el('div', { class: 'view-pad' }, [
             el('h2', { class: 'section-title', text: '工具浏览器' }),
-            el('p', { class: 'muted', text: '这里列出当前工作区沙盒注册的全部 function tool。关闭某个工具后，下一轮请求里模型就看不到它。' }),
+            el('p', { class: 'muted', text: '这里列出当前工作区注册的全部 function tool。关闭某个工具后，下一轮请求里模型就看不到它；也可以点左上角的「＋」用 JavaScript 新建自己的工具。' }),
             el('div', { class: 'stat-grid' }, [
                 statCard('已启用', num(data.enabledCount), '工作区设置'),
-                statCard('目录总数', num(data.total), '沙盒 + 技能 + 工作台'),
+                statCard('目录总数', num(data.total), '沙盒 + 技能 + 工作台 + 脚本'),
                 statCard('当前模式生效', num(data.effectiveCount), data.modeLabel + '模式'),
                 statCard('会话模式', data.modeLabel || '标准', data.modeDescription || '')
             ]),
             el('p', { class: 'inline-hint', text: '提示：写文件 / 执行命令 / 外网访问类工具默认关闭，需要在这里手动打开；打开后仍会经过沙盒权限弹窗。' }),
+            el('p', { class: 'inline-hint', text: '脚本工具由工作区的 .harness\\tools\\*.js 提供，在宿主进程内运行（权限与工作台相同），请只保存可信代码。' }),
             local.data && local.data.skillToolsEnabled === false
                 ? el('p', { class: 'inline-hint', text: '工作区已关闭技能工具：list / load / read / execute / create_skill 都不会注册给模型。可到「工作区」页重新启用。' })
                 : null
@@ -491,7 +541,12 @@
                 el('h2', { class: 'section-title', text: tool.name }),
                 el('div', { class: 'tag-row' }, [
                     el('span', { class: 'tag', text: tool.category }),
-                    el('span', { class: 'chip chip-outline', text: tool.source === 'sandbox' ? '沙盒工具' : tool.source === 'skill' ? '技能工具' : '工作台工具' }),
+                    el('span', {
+                        class: 'chip chip-outline',
+                        text: tool.source === 'sandbox' ? '沙盒工具' :
+                            tool.source === 'skill' ? '技能工具' :
+                                tool.source === 'script' ? '脚本工具' : '工作台工具'
+                    }),
                     tool.destructive ? el('span', { class: 'chip chip-warn', text: '会写文件 / 执行代码' }) : null,
                     tool.readonlySafe ? el('span', { class: 'chip chip-ok', text: '问答模式可用' }) : el('span', { class: 'chip chip-err', text: '问答模式不可用' }),
                     skillBlocked ? el('span', { class: 'chip chip-warn', text: '工作区已关闭技能工具' }) : null,
@@ -509,9 +564,15 @@
         const body = [
             header,
             el('p', { class: 'tool-summary', text: tool.summary || '（没有说明）' }),
+            scriptSection(tool),
             el('h3', { class: 'section-title', text: '参数' }),
             renderParameters(tool),
-            el('p', { class: 'inline-hint', text: '工具名与参数说明直接来自工具方法上的注解脱，和真正发给模型的 schema 同源。' })
+            el('p', {
+                class: 'inline-hint',
+                text: tool.editable
+                    ? '这个工具由 JavaScript 函数实现：名称、说明与参数都解析自脚本里的 JSDoc；保存脚本后立即生效。'
+                    : '工具名与参数说明直接来自工具方法上的注解脱，和真正发给模型的 schema 同源。'
+            })
         ];
 
         return el('div', { class: 'view-pad tool-detail' }, body);
@@ -564,6 +625,200 @@
         return el('div', { class: 'table-wrap' }, [el('table', { class: 'grid' }, [head, body])]);
     }
 
+    function scriptSection(tool) {
+        if (!tool.editable) {
+            return null;
+        }
+
+        const path = tool.scriptPath || '';
+        const file = path.split(/[\\/]/).pop() || '';
+
+        return el('div', { class: 'script-panel' }, [
+            el('div', { class: 'script-panel-head' }, [
+                el('h3', { class: 'section-title', text: '脚本' }),
+                el('span', { class: 'faint mono', text: file })
+            ]),
+            el('div', { class: 'script-actions' }, [
+                el('button', {
+                    class: 'btn btn-sm', text: '编辑脚本',
+                    onclick: function () { startEdit(tool); }
+                }),
+                el('button', {
+                    class: 'btn btn-sm btn-outline',
+                    text: local.confirmDelete === tool.name ? '确认删除' : '删除脚本',
+                    onclick: function () { deleteScript(tool); }
+                })
+            ]),
+            el('p', {
+                class: 'inline-hint',
+                text: '脚本位置：' + (path || '—') + '；保存后立即重载工具目录。'
+            })
+        ]);
+    }
+
+    function startCreate() {
+        local.editor = {
+            file: '', source: SCRIPT_TEMPLATE,
+            error: null, saving: false, loading: false, isNew: true
+        };
+        local.selected = null;
+        local.confirmDelete = null;
+        window.Harness.render();
+    }
+
+    function startEdit(tool) {
+        const file = (tool.scriptPath || '').split(/[\\/]/).pop();
+
+        if (!file) {
+            window.Harness.toast('这个工具没有对应的脚本文件', 'error');
+            return;
+        }
+
+        local.editor = {
+            file: file, source: '', error: null, saving: false, loading: true, isNew: false
+        };
+        window.Harness.render();
+
+        window.Harness.call('scripttool.detail', { file: file })
+            .then(function (detail) {
+                if (!local.editor || local.editor.file !== file) {
+                    return;
+                }
+
+                local.editor.source = detail.source;
+                local.editor.loading = false;
+                window.Harness.render();
+            })
+            .catch(function (error) {
+                if (!local.editor || local.editor.file !== file) {
+                    return;
+                }
+
+                local.editor.loading = false;
+                local.editor.error = (error && error.message) || String(error);
+                window.Harness.render();
+            });
+    }
+
+    function cancelEditor() {
+        local.editor = null;
+        window.Harness.render();
+    }
+
+    function saveScript() {
+        const editor = local.editor;
+
+        if (!editor || editor.saving || editor.loading) {
+            return;
+        }
+
+        editor.saving = true;
+        editor.error = null;
+        window.Harness.render();
+
+        window.Harness.call('scripttool.save', { file: editor.file || '', source: editor.source })
+            .then(function (result) {
+                if (local.editor !== editor) {
+                    return;
+                }
+
+                local.editor = null;
+                local.data = null;
+
+                const first = (result && result.tools && result.tools[0]) ? result.tools[0].name : null;
+
+                if (first) {
+                    local.selected = first;
+                }
+
+                window.Harness.toast('脚本已保存：' + ((result && result.file) || editor.file), 'ok');
+                load(true);
+            })
+            .catch(function (error) {
+                if (local.editor !== editor) {
+                    return;
+                }
+
+                editor.saving = false;
+                editor.error = (error && error.message) || String(error);
+                window.Harness.render();
+            });
+    }
+
+    function deleteScript(tool) {
+        if (local.confirmDelete !== tool.name) {
+            local.confirmDelete = tool.name;
+            window.Harness.render();
+            return;
+        }
+
+        const file = (tool.scriptPath || '').split(/[\\/]/).pop();
+
+        local.confirmDelete = null;
+
+        window.Harness.call('scripttool.delete', { file: file })
+            .then(function (result) {
+                window.Harness.toast('已删除脚本：' + result.file, 'ok');
+                local.data = null;
+                local.selected = null;
+                local.editor = null;
+                load(true);
+            })
+            .catch(function (error) {
+                window.Harness.fail(error);
+                window.Harness.render();
+            });
+    }
+
+    function renderScriptEditor() {
+        const editor = local.editor;
+        const textarea = el('textarea', {
+            class: 'script-editor-input',
+            spellcheck: 'false',
+            placeholder: '// 在这里编写 JavaScript 工具函数'
+        });
+
+        textarea.value = editor.source;
+        textarea.addEventListener('input', function () {
+            editor.source = textarea.value;
+        });
+
+        const header = el('div', { class: 'view-header' }, [
+            el('div', { class: 'view-title' }, [
+                el('h1', { text: editor.isNew ? '新建脚本工具' : '编辑 ' + editor.file }),
+                el('span', {
+                    class: 'sub',
+                    text: editor.isNew ? '保存后按 JSDoc 自动注册' : '保存后立即重新加载工具目录'
+                })
+            ]),
+            el('div', { class: 'view-actions' }, [
+                el('button', {
+                    class: 'btn btn-sm', text: '取消',
+                    onclick: function () { cancelEditor(); }
+                }),
+                el('button', {
+                    class: 'btn btn-sm btn-primary',
+                    text: editor.saving ? '保存中…' : '保存',
+                    disabled: editor.saving || editor.loading,
+                    onclick: function () { saveScript(); }
+                })
+            ])
+        ]);
+
+        const body = el('div', { class: 'script-editor' }, [
+            editor.error ? el('p', { class: 'preview-note script-editor-error', text: editor.error }) : null,
+            editor.loading ? el('p', { class: 'preview-note', text: '正在读取脚本…' }) : null,
+            el('p', {
+                class: 'inline-hint',
+                text: '工具名 = 顶层函数名；说明与参数来自函数上方的 JSDoc（@param / @returns）。' +
+                    '脚本在宿主进程内运行，可用 fs / path / Buffer 与 harness.workspace，权限与工作台相同，请只保存可信代码。'
+            }),
+            textarea
+        ]);
+
+        return el('div', { class: 'editor-body' }, [header, body]);
+    }
+
     function toggle(name, enabled) {
         const H = window.Harness;
         const tool = find(name);
@@ -595,7 +850,8 @@
     // ==================================================================
 
     function handleEvent(name, payload) {
-        if (name === 'app.status' && payload && payload.reason === 'tool.changed') {
+        if (name === 'app.status' && payload &&
+            (payload.reason === 'tool.changed' || payload.reason === 'scripttool.changed')) {
             // 保持树的展开状态：只重新拉一次目录，不重置成空缓存
             load(true);
         }

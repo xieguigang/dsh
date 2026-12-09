@@ -21,10 +21,18 @@
         selected: null,
         detail: null,
         detailLoading: false,
-        detailError: null
+        detailError: null,
+        diffPath: null,
+        diff: null,
+        diffLoading: false,
+        diffError: null
     };
 
     let loadToken = 0;
+    let diffToken = 0;
+
+    /** 单次 diff 最多渲染多少行。 */
+    const MAX_DIFF_LINES = 4000;
 
     // ==================================================================
     // 数据
@@ -32,6 +40,7 @@
 
     function resetFor(workspace) {
         loadToken += 1;
+        diffToken += 1;
         ui.workspace = workspace;
         ui.status = null;
         ui.log = null;
@@ -41,6 +50,10 @@
         ui.detail = null;
         ui.detailLoading = false;
         ui.detailError = null;
+        ui.diffPath = null;
+        ui.diff = null;
+        ui.diffLoading = false;
+        ui.diffError = null;
     }
 
     /** 工作区变化时丢弃旧数据；新工作区在进入视图时自动加载。 */
@@ -118,10 +131,15 @@
     }
 
     function loadDetail(hash) {
+        diffToken += 1;
         ui.selected = hash;
         ui.detail = null;
         ui.detailLoading = true;
         ui.detailError = null;
+        ui.diffPath = null;
+        ui.diff = null;
+        ui.diffLoading = false;
+        ui.diffError = null;
 
         window.Harness.render();
 
@@ -158,6 +176,73 @@
         }
 
         loadDetail(hash);
+    }
+
+    /** 点击文件行：读取这次提交对该文件的 diff 并在主区展示。 */
+    function showDiff(path) {
+        if (!ui.selected || !path) {
+            return;
+        }
+
+        if (ui.diffPath === path && (ui.diffLoading || ui.diff)) {
+            return;
+        }
+
+        const token = diffToken + 1;
+
+        diffToken = token;
+        ui.diffPath = path;
+        ui.diff = null;
+        ui.diffError = null;
+        ui.diffLoading = true;
+
+        window.Harness.render();
+
+        window.Harness.call('git.diff', { hash: ui.selected, path: path }).then(function (diff) {
+            if (token !== diffToken || ui.diffPath !== path) {
+                return;
+            }
+
+            if (diff && diff.error) {
+                ui.diffError = diff.error;
+                ui.diffLoading = false;
+                window.Harness.render();
+                return;
+            }
+
+            ui.diff = diff || null;
+            ui.diffLoading = false;
+            window.Harness.render();
+        }).catch(function (error) {
+            if (token !== diffToken || ui.diffPath !== path) {
+                return;
+            }
+
+            ui.diffError = (error && error.message) || String(error);
+            ui.diffLoading = false;
+            window.Harness.render();
+        });
+    }
+
+    function backToDetail() {
+        diffToken += 1;
+        ui.diffPath = null;
+        ui.diff = null;
+        ui.diffLoading = false;
+        ui.diffError = null;
+        window.Harness.render();
+    }
+
+    /** 跨视图跳转：在文件浏览器里打开这个文件的最新内容。 */
+    function openInFiles(path) {
+        const files = window.HarnessViews.files;
+
+        if (files && files.openFile) {
+            files.openFile(path);
+            return;
+        }
+
+        window.Harness.toast('文件视图暂不可用', 'error');
     }
 
     function reload() {
@@ -335,6 +420,11 @@
             return;
         }
 
+        if (ui.diffPath) {
+            host.appendChild(renderDiffView(ui.diffPath));
+            return;
+        }
+
         host.appendChild(renderDetail(ui.selected));
     }
 
@@ -392,6 +482,149 @@
         return el('div', { class: 'editor-body' }, [header, body]);
     }
 
+    /** 单个文件的 diff 视图：头部保留提交信息，正文是着色的 unified diff。 */
+    function renderDiffView(path) {
+        const diff = ui.diff && ui.diff.path === path ? ui.diff : null;
+        const file = findFile(ui.detail, path);
+        const missing = diff && diff.exists === false;
+
+        const headSub = [];
+
+        if (ui.detail && ui.detail.short) {
+            headSub.push(ui.detail.short);
+        }
+
+        if (file) {
+            headSub.push('+' + (file.additions || 0) + ' −' + (file.deletions || 0));
+        }
+
+        const header = el('div', { class: 'view-header' }, [
+            el('div', { class: 'view-title' }, [
+                el('h1', { class: 'mono', text: path }),
+                el('span', { class: 'sub', text: headSub.join(' · ') })
+            ]),
+            el('div', { class: 'view-actions' }, [
+                el('button', {
+                    class: 'btn btn-sm', text: '返回提交详情',
+                    onclick: function () { backToDetail(); }
+                }),
+                el('button', {
+                    class: 'btn btn-sm btn-outline',
+                    text: '在文件浏览器中打开',
+                    title: missing
+                        ? '这个文件在最新提交中已经不存在'
+                        : '打开工作区里这个文件的最新内容',
+                    disabled: missing,
+                    onclick: function () { openInFiles(path); }
+                })
+            ])
+        ]);
+
+        const body = el('div', { class: 'scroll-area' });
+
+        if (ui.diffLoading || (!diff && !ui.diffError)) {
+            body.appendChild(el('p', {
+                class: 'preview-note',
+                text: '正在读取 ' + path + ' 的差异…'
+            }));
+        } else if (ui.diffError) {
+            body.appendChild(el('p', { class: 'preview-note', text: '读取失败：' + ui.diffError }));
+        } else {
+            body.appendChild(renderDiffBody(diff, path));
+        }
+
+        return el('div', { class: 'editor-body' }, [header, body]);
+    }
+
+    function renderDiffBody(diff, path) {
+        const text = String((diff && diff.diff) || '').replace(/\r\n/g, '\n');
+
+        if (diff && diff.binary) {
+            return el('p', {
+                class: 'preview-note',
+                text: '二进制文件：git 只记录了「内容已变更」，没有逐行差异可展示。'
+            });
+        }
+
+        if (!text.trim()) {
+            return el('p', {
+                class: 'preview-note',
+                text: '这次提交没有修改 ' + path + ' 的内容（可能是重命名或仅文件模式变化）。'
+            });
+        }
+
+        const lines = text.split('\n');
+
+        while (lines.length > 0 && lines[lines.length - 1] === '') {
+            lines.pop();
+        }
+
+        const shown = lines.slice(0, MAX_DIFF_LINES);
+        const pre = el('pre', { class: 'diff-body' });
+
+        shown.forEach(function (line) {
+            pre.appendChild(el('span', {
+                class: 'diff-line ' + diffClass(line),
+                text: line.length > 0 ? line : ' '
+            }));
+        });
+
+        const wrap = el('div', { class: 'diff-view' }, [pre]);
+
+        if (lines.length > shown.length) {
+            wrap.appendChild(el('p', {
+                class: 'preview-note',
+                text: '只显示前 ' + MAX_DIFF_LINES + ' 行，共 ' + lines.length + ' 行。'
+            }));
+        }
+
+        return wrap;
+    }
+
+    function diffClass(line) {
+        if (line.startsWith('@@')) {
+            return 'diff-hunk';
+        }
+
+        if (line.startsWith('+++') || line.startsWith('---')) {
+            return 'diff-file';
+        }
+
+        if (line.startsWith('diff --git') || line.startsWith('index ') ||
+            line.startsWith('new file') || line.startsWith('deleted file') ||
+            line.startsWith('similarity ') || line.startsWith('rename ') ||
+            line.startsWith('old mode') || line.startsWith('new mode') ||
+            line.startsWith('Binary files')) {
+            return 'diff-meta';
+        }
+
+        if (line.startsWith('+')) {
+            return 'diff-add';
+        }
+
+        if (line.startsWith('-')) {
+            return 'diff-del';
+        }
+
+        if (line.startsWith('\\')) {
+            return 'diff-note';
+        }
+
+        return 'diff-context';
+    }
+
+    function findFile(detail, path) {
+        const files = (detail && detail.files) || [];
+
+        for (let i = 0; i < files.length; i++) {
+            if (files[i].path === path) {
+                return files[i];
+            }
+        }
+
+        return null;
+    }
+
     function parentList(detail) {
         const parents = detail.parents || [];
 
@@ -412,8 +645,21 @@
         }
 
         const rows = files.map(function (file) {
-            return el('tr', {}, [
-                el('td', { class: 'mono wrap', text: file.path }),
+            return el('tr', {
+                class: 'git-file-row' + (ui.diffPath === file.path ? ' active' : ''),
+                title: '点击查看这次提交对 ' + file.path + ' 的改动',
+                onclick: function () { showDiff(file.path); }
+            }, [
+                el('td', { class: 'mono wrap' }, [
+                    el('span', {
+                        class: 'git-file-link',
+                        title: '在文件浏览器中查看最新内容',
+                        onclick: function (event) {
+                            event.stopPropagation();
+                            openInFiles(file.path);
+                        }
+                    }, [file.path])
+                ]),
                 el('td', { class: 'num', text: file.binary ? '—' : '+' + (file.additions || 0) }),
                 el('td', { class: 'num', text: file.binary ? '—' : '−' + (file.deletions || 0) })
             ]);
@@ -434,6 +680,10 @@
             el('p', {
                 class: 'muted git-file-summary',
                 text: files.length + ' 个文件 · +' + (detail.additions || 0) + ' −' + (detail.deletions || 0)
+            }),
+            el('p', {
+                class: 'muted git-file-hint',
+                text: '点击文件行查看这次提交的差异；点击文件路径在文件浏览器中打开最新内容。'
             }),
             el('div', { class: 'table-wrap' }, [table])
         ]);

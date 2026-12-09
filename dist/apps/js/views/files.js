@@ -302,6 +302,33 @@
         window.Harness.render();
     }
 
+    /** 从其它视图打开一个文件：设置选中项并切到文件视图。 */
+    function openFile(path) {
+        if (!path) {
+            return false;
+        }
+
+        ui.selected = {
+            name: baseName(path),
+            path: path,
+            isDir: false,
+            size: 0,
+            modifiedAt: '',
+            ext: extOf(path)
+        };
+        ui.previewKey = null;
+        ui.previewNode = null;
+        ui.panel = 'files';
+
+        if (window.Harness.state.view === 'files') {
+            window.Harness.render();
+        } else {
+            window.Harness.switchView('files');
+        }
+
+        return true;
+    }
+
     function loadArtifacts() {
         if (ui.artifactsLoading) {
             return;
@@ -571,6 +598,7 @@
     window.HarnessViews.files = {
         renderSidebar: renderSidebar,
         renderEditor: renderEditor,
-        handleEvent: handleEvent
+        handleEvent: handleEvent,
+        openFile: openFile
     };
 })();

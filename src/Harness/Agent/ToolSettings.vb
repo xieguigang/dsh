@@ -124,7 +124,8 @@ Public Class ToolSettings
 
         SyncLock _sync
             For Each item As ToolDescriptor In ToolCatalog.All()
-                If item.Source = ToolCatalog.SourceSandbox AndAlso _disabled.Contains(item.Name) Then
+                If (item.Source = ToolCatalog.SourceSandbox OrElse
+                    item.Source = ToolCatalog.SourceScript) AndAlso _disabled.Contains(item.Name) Then
                     Continue For
                 End If
 

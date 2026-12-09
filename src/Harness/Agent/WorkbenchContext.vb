@@ -256,6 +256,9 @@ Public Class WorkbenchContext
             Call WorkbenchLog.Write("git", $"cannot update .gitignore in '{full}': {ex.Message}")
         End Try
 
+        ' 自定义 JavaScript 工具（.harness\tools\*.js）：工作区切换后重新扫描
+        Call ScriptToolRegistry.Refresh(full)
+
         _store = New SessionStore(full)
         _logs = New ToolCallLogReader(full)
         _settings = New ToolSettings(full)
@@ -285,6 +288,8 @@ Public Class WorkbenchContext
         _store = Nothing
         _logs = Nothing
         _settings = Nothing
+
+        Call ScriptToolRegistry.Clear()
 
         Call SaveState()
     End Sub

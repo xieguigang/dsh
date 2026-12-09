@@ -42,6 +42,7 @@
     <ProjectReference Include="..\..\..\GCModeller\src\runtime\sciBASIC#\mime\text%markdown\markdown.NET5.vbproj" />
     <ProjectReference Include="..\..\..\GCModeller\src\runtime\sciBASIC#\mime\text%yaml\text.yaml.vbproj" />
     <ProjectReference Include="..\..\..\LLMs\src\Harness\Harness.vbproj" />
+    <ProjectReference Include="..\..\..\LLMs\src\ScriptHost\ScriptHost.vbproj" />
     <ProjectReference Include="..\..\..\LLMs\src\Ollama\Ollama.vbproj" />
   </ItemGroup>
 

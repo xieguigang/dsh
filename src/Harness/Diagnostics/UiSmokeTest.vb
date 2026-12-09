@@ -709,6 +709,194 @@ Public Module UiSmokeTest
                               gitRenderInfo("editor").ToString().Length > 0,
                               gitRender)
 
+            ' 6e2. Git diff：log → commit → diff 的整条链路
+            Await EvalAsync(webView, "
+                (() => {
+                    window.__harnessGitDiff = 'pending';
+
+                    window.Harness.call('git.log', { limit: 1 }).then(function (log) {
+                        const commit = (log.commits || [])[0];
+
+                        if (!commit) {
+                            window.__harnessGitDiff = JSON.stringify({ skipped: 'no commits' });
+                            return null;
+                        }
+
+                        return window.Harness.call('git.commit', { hash: commit.hash }).then(function (detail) {
+                            const file = (detail.files || [])[0];
+
+                            if (!file) {
+                                window.__harnessGitDiff = JSON.stringify({ skipped: 'no files' });
+                                return null;
+                            }
+
+                            return window.Harness.call('git.diff', { hash: detail.hash, path: file.path }).then(function (diff) {
+                                window.__harnessGitDiff = JSON.stringify({
+                                    ok: !diff.error,
+                                    path: diff.path,
+                                    hasDiff: String(diff.diff || '').length > 0
+                                });
+                            });
+                        });
+                    }).catch(function (error) {
+                        window.__harnessGitDiff = JSON.stringify({ error: String((error && error.message) || error) });
+                    });
+
+                    return 'started';
+                })()")
+
+            Await Task.Delay(2000)
+
+            Dim gitDiffProbe As String = Await EvalAsync(webView, "window.__harnessGitDiff || ''")
+            Dim gitDiffInfo As JsonObject = TryCast(JsonNode.Parse(If(gitDiffProbe, "null")), JsonObject)
+            Dim gitDiffOk As Boolean = False
+
+            If gitDiffInfo IsNot Nothing Then
+                If gitDiffInfo.ContainsKey("skipped") Then
+                    gitDiffOk = True
+                ElseIf gitDiffInfo.ContainsKey("ok") Then
+                    gitDiffOk = gitDiffInfo("ok").GetValue(Of Boolean)()
+                End If
+            End If
+
+            failures += Check(report, "Git 文件 diff 可读取", gitDiffOk, gitDiffProbe)
+
+            ' 6e3. 跨视图跳转：从 Git 视图打开文件浏览器里的文件
+            Await EvalAsync(webView, "
+                (() => {
+                    window.HarnessViews.files.openFile('README.md');
+                    return 'ok';
+                })()")
+
+            Await Task.Delay(900)
+
+            Dim jumpProbe As String = Await EvalAsync(webView, "
+                (() => JSON.stringify({
+                    view: window.Harness.state.view,
+                    header: ((document.querySelector('#editorBody .view-title h1') || {}).textContent || ''),
+                    title: ((document.querySelector('#editorBody .view-title .sub') || {}).textContent || '')
+                }))()")
+
+            Dim jumpInfo As JsonNode = JsonNode.Parse(If(jumpProbe, "null"))
+
+            failures += Check(report, "可从 Git 视图跳到文件视图",
+                              jumpInfo IsNot Nothing AndAlso
+                              jumpInfo("view").ToString() = "files" AndAlso
+                              jumpInfo("header").ToString() = "README.md",
+                              jumpProbe)
+
+            ' 6f. 工具页面：脚本工具编辑器入口（只打开模板，不写盘）
+            Await EvalAsync(webView, "(() => { window.Harness.switchView('tools'); return 'ok'; })()")
+            Await Task.Delay(900)
+
+            Dim scriptButton As String = Await EvalAsync(webView, "
+                (() => {
+                    const button = document.getElementById('toolsNewScript');
+
+                    if (button) {
+                        button.click();
+                    }
+
+                    return JSON.stringify({
+                        view: window.Harness.state.view,
+                        button: !!button
+                    });
+                })()")
+
+            Await Task.Delay(400)
+
+            Dim scriptEditor As String = Await EvalAsync(webView, "
+                (() => {
+                    const input = document.querySelector('.script-editor-input');
+                    const cancel = Array.prototype.find.call(
+                        document.querySelectorAll('.view-actions .btn'),
+                        function (button) { return (button.textContent || '').indexOf('取消') >= 0; });
+
+                    const state = {
+                        editor: !!input,
+                        template: !!input && String(input.value || '').indexOf('function new_tool') >= 0,
+                        cancel: !!cancel
+                    };
+
+                    if (cancel) {
+                        cancel.click();
+                    }
+
+                    return JSON.stringify(state);
+                })()")
+
+            Await Task.Delay(300)
+
+            Dim scriptButtonInfo As JsonNode = JsonNode.Parse(If(scriptButton, "null"))
+            Dim scriptEditorInfo As JsonNode = JsonNode.Parse(If(scriptEditor, "null"))
+
+            failures += Check(report, "工具页面提供脚本编辑器",
+                              scriptButtonInfo IsNot Nothing AndAlso
+                              scriptButtonInfo("view").ToString() = "tools" AndAlso
+                              scriptButtonInfo("button").GetValue(Of Boolean)() AndAlso
+                              scriptEditorInfo IsNot Nothing AndAlso
+                              scriptEditorInfo("editor").GetValue(Of Boolean)() AndAlso
+                              scriptEditorInfo("template").GetValue(Of Boolean)() AndAlso
+                              scriptEditorInfo("cancel").GetValue(Of Boolean)(),
+                              If(scriptEditor, scriptButton))
+
+            ' 6g. 脚本工具：保存 → 出现在工具目录 → 删除（临时文件位于 .harness\tools，随后清理）
+            Await EvalAsync(webView, "
+                (() => {
+                    window.__harnessScriptTool = 'pending';
+
+                    const source = [
+                        '/**',
+                        ' * 冒烟测试用的回显工具。',
+                        ' *',
+                        ' * @param {string} text 要回显的文本。',
+                        ' */',
+                        'function harness_smoke_echo(text) {',
+                        '    return ""echo:"" + text;',
+                        '}'
+                    ].join('\n');
+
+                    window.Harness.call('scripttool.save', { source: source })
+                        .then(function (saved) {
+                            return window.Harness.call('tool.list').then(function (list) {
+                                const found = (list.tools || []).filter(function (tool) {
+                                    return tool.name === 'harness_smoke_echo';
+                                })[0];
+
+                                window.__harnessScriptTool = JSON.stringify({
+                                    file: saved.file,
+                                    listed: !!found,
+                                    source: found && found.source,
+                                    editable: found && found.editable,
+                                    params: found ? (found.parameters || []).length : -1
+                                });
+
+                                return window.Harness.call('scripttool.delete', { file: saved.file });
+                            });
+                        })
+                        .catch(function (error) {
+                            window.__harnessScriptTool = JSON.stringify({
+                                error: String((error && error.message) || error)
+                            });
+                        });
+
+                    return 'started';
+                })()")
+
+            Await Task.Delay(2500)
+
+            Dim scriptToolProbe As String = Await EvalAsync(webView, "window.__harnessScriptTool || ''")
+            Dim scriptToolInfo As JsonObject = TryCast(JsonNode.Parse(If(scriptToolProbe, "null")), JsonObject)
+
+            failures += Check(report, "脚本工具可保存并出现在目录",
+                              scriptToolInfo IsNot Nothing AndAlso
+                              scriptToolInfo.ContainsKey("listed") AndAlso
+                              scriptToolInfo("listed").GetValue(Of Boolean)() AndAlso
+                              scriptToolInfo("source").ToString() = "script" AndAlso
+                              scriptToolInfo("editable").GetValue(Of Boolean)() AndAlso
+                              scriptToolInfo("params").GetValue(Of Integer)() = 1,
+                              scriptToolProbe)
+
             Await EvalAsync(webView, "(() => { window.Harness.switchView('chat'); return 'ok'; })()")
 
             ' 7. 默认档位（AskPermission）下的完整回合：弹窗出现 → 自动批准 → 脚本执行成功

@@ -160,6 +160,7 @@ Public Class FormMain
             Call LogCommands.Register(router, context)
         Call WorkspaceCommands.Register(router, context)
         Call GitCommands.Register(router, context)
+        Call ScriptToolCommands.Register(router, context, bridge)
 
         ' 恢复上次工作区同样是纯文件 IO：扫会话目录、读 state.json、准备 AgentSession。
         ' 从资源管理器右键菜单启动时，改为直接打开命令行指定的文件夹（已有会话则续用最近一条）。

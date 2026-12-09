@@ -313,6 +313,56 @@ Public Module GitRepository
     End Function
 
     ' ========================================================================
+    ' diff
+    ' ========================================================================
+
+    ''' <summary>
+    ''' 某次提交里单个文件的 unified diff。
+    ''' 
+    ''' 路径先经 <see cref="AppResourceServer.ResolveWorkspacePath"/> 校验（禁止 <c>..</c>、
+    ''' 盘符与 <c>.harness</c>），再用 <c>--</c> 分隔，git 不会把它当成选项。
+    ''' </summary>
+    Public Function Diff(workspace As String, hash As String, path As String) As JsonObject
+        If String.IsNullOrWhiteSpace(hash) OrElse Not HashPattern.IsMatch(hash.Trim()) Then
+            Return BridgeProtocol.J("error", "invalid commit hash")
+        End If
+
+        If String.IsNullOrWhiteSpace(path) Then
+            Return BridgeProtocol.J("error", "a file path is required")
+        End If
+
+        Dim relative As String = path.Trim().Replace("\"c, "/"c)
+        Dim fullPath As String = Nothing
+        Dim rejection As String = AppResourceServer.ResolveWorkspacePath(workspace, relative, fullPath)
+
+        If rejection IsNot Nothing Then
+            Return BridgeProtocol.J("error", rejection)
+        End If
+
+        Dim result As GitResult = GitRunner.Run(workspace, New String() {
+            "show", "--format=", "--no-color", "--no-ext-diff", "--find-renames",
+            hash.Trim(), "--", relative
+        })
+
+        If result.Failure IsNot Nothing Then
+            Return BridgeProtocol.J("error", result.Failure)
+        End If
+
+        If Not result.Success Then
+            Return BridgeProtocol.J("error", Shorten(result.ErrorText))
+        End If
+
+        Dim text As String = result.Output.Replace(vbCrLf, vbLf)
+
+        Return BridgeProtocol.J(
+            "hash", hash.Trim(),
+            "path", relative,
+            "diff", text,
+            "binary", text.IndexOf("Binary files ", StringComparison.Ordinal) >= 0,
+            "exists", IO.File.Exists(fullPath))
+    End Function
+
+    ' ========================================================================
     ' .harness 忽略规则
     ' ========================================================================
 

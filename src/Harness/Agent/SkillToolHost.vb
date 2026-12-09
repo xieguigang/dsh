@@ -8,6 +8,7 @@ Imports Harness.Logging
 Imports Harness.SkillSystem
 Imports Ollama
 Imports Ollama.JSON.FunctionCall
+Imports ScriptHost
 
 ''' <summary>
 ''' 工作台向模型暴露的**全部**工具 —— 只有五个，且都属于 SKILL 系统：
@@ -286,6 +287,45 @@ Public Class SkillToolHost
             originalName:=name)
 
         Dim watched As Func(Of FunctionCall, String) = Watch(name, logged)
+
+        Call client.AddFunction(model, watched)
+    End Sub
+
+    ''' <summary>
+    ''' 注册一个工作区里的 JavaScript 工具。
+    ''' 
+    ''' 与技能工具共用同一套包装（写工具日志 + 推 <c>tool.call</c>），
+    ''' 日志来源标成 <c>script</c>；真正的执行交给 <see cref="ScriptToolRuntime"/>。
+    ''' </summary>
+    Public Sub RegisterScriptTool(client As LLMClient, model As FunctionModel, tool As ScriptedTool)
+        If client Is Nothing Then
+            Throw New ArgumentNullException(NameOf(client))
+        End If
+
+        If model Is Nothing OrElse tool Is Nothing Then
+            Return
+        End If
+
+        Dim workspace As String = _workspace
+
+        Dim backend As Func(Of FunctionCall, String) =
+            Function([call] As FunctionCall) As String
+                Dim arguments As Dictionary(Of String, String) = Nothing
+
+                If [call] IsNot Nothing Then
+                    arguments = [call].arguments
+                End If
+
+                Return ScriptToolRuntime.Execute(tool, arguments, workspace)
+            End Function
+
+        Dim logged As Func(Of FunctionCall, String) = _sandbox.ToolLog.Wrap(
+            model,
+            Harness.Logging.ToolLogText.SourceScript,
+            backend,
+            originalName:=model.name)
+
+        Dim watched As Func(Of FunctionCall, String) = Watch(model.name, logged)
 
         Call client.AddFunction(model, watched)
     End Sub
