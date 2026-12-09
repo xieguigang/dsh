@@ -23,6 +23,7 @@ Partial Class FormMain
     <System.Diagnostics.DebuggerStepThrough()>
     Private Sub InitializeComponent()
         components = New ComponentModel.Container()
+        Dim resources As System.ComponentModel.ComponentResourceManager = New System.ComponentModel.ComponentResourceManager(GetType(FormMain))
         WebView21 = New Microsoft.Web.WebView2.WinForms.WebView2()
         VisualStudioToolStripExtender1 = New Microsoft.VisualStudio.WinForms.Docking.VisualStudioToolStripExtender(components)
         VS2015LightTheme1 = New ThemeVS2015.VS2015LightTheme()
@@ -52,7 +53,7 @@ Partial Class FormMain
         ' VisualStudioToolStripExtender1
         ' 
         VisualStudioToolStripExtender1.DefaultRenderer = Nothing
-        '
+        ' 
         ' StatusStrip1
         ' 
         StatusStrip1.Items.AddRange(New ToolStripItem() {ToolStripStatusLabel1, ToolStripStatusLabel2, ToolStripStatusLabelRightWorkspace, ToolStripStatusLabelRightTraffic})
@@ -66,25 +67,25 @@ Partial Class FormMain
         ' ToolStripStatusLabel1
         ' 
         ToolStripStatusLabel1.Name = "ToolStripStatusLabel1"
-        ToolStripStatusLabel1.Size = New Size(119, 17)
+        ToolStripStatusLabel1.Size = New Size(68, 17)
         ToolStripStatusLabel1.Text = "正在连接…"
         ' 
         ' ToolStripStatusLabel2
         ' 
         ToolStripStatusLabel2.Name = "ToolStripStatusLabel2"
-        ToolStripStatusLabel2.Size = New Size(901, 17)
+        ToolStripStatusLabel2.Size = New Size(966, 17)
         ToolStripStatusLabel2.Spring = True
         ' 
         ' ToolStripStatusLabelRightWorkspace
         ' 
         ToolStripStatusLabelRightWorkspace.Name = "ToolStripStatusLabelRightWorkspace"
-        ToolStripStatusLabelRightWorkspace.Size = New Size(73, 17)
+        ToolStripStatusLabelRightWorkspace.Size = New Size(59, 17)
         ToolStripStatusLabelRightWorkspace.Text = "无工作区"
         ' 
         ' ToolStripStatusLabelRightTraffic
         ' 
         ToolStripStatusLabelRightTraffic.Name = "ToolStripStatusLabelRightTraffic"
-        ToolStripStatusLabelRightTraffic.Size = New Size(37, 17)
+        ToolStripStatusLabelRightTraffic.Size = New Size(68, 17)
         ToolStripStatusLabelRightTraffic.Text = "0 ctx · 0↑ 0↓"
         ' 
         ' FormMain
@@ -95,6 +96,7 @@ Partial Class FormMain
         ClientSize = New Size(1176, 689)
         Controls.Add(WebView21)
         Controls.Add(StatusStrip1)
+        Icon = CType(resources.GetObject("$this.Icon"), Icon)
         MinimumSize = New Size(1024, 680)
         Name = "FormMain"
         StartPosition = FormStartPosition.CenterScreen

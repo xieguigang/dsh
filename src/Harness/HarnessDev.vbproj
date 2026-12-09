@@ -14,7 +14,12 @@
     <OutputPath>../../dist/bin/</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <Platforms>AnyCPU;x64</Platforms>
+    <ApplicationIcon>code-file.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="code-file.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <Import Include="System.Data" />
