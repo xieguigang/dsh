@@ -24,7 +24,6 @@ Partial Class FormMain
     Private Sub InitializeComponent()
         components = New ComponentModel.Container()
         Dim resources As System.ComponentModel.ComponentResourceManager = New System.ComponentModel.ComponentResourceManager(GetType(FormMain))
-        WebView21 = New Microsoft.Web.WebView2.WinForms.WebView2()
         VisualStudioToolStripExtender1 = New Microsoft.VisualStudio.WinForms.Docking.VisualStudioToolStripExtender(components)
         VS2015LightTheme1 = New ThemeVS2015.VS2015LightTheme()
         VS2015BlueTheme1 = New ThemeVS2015.VS2015BlueTheme()
@@ -34,21 +33,9 @@ Partial Class FormMain
         ToolStripStatusLabel2 = New ToolStripStatusLabel()
         ToolStripStatusLabelRightWorkspace = New ToolStripStatusLabel()
         ToolStripStatusLabelRightTraffic = New ToolStripStatusLabel()
-        CType(WebView21, ComponentModel.ISupportInitialize).BeginInit()
+        DockPanel1 = New Microsoft.VisualStudio.WinForms.Docking.DockPanel()
         StatusStrip1.SuspendLayout()
         SuspendLayout()
-        ' 
-        ' WebView21
-        ' 
-        WebView21.AllowExternalDrop = True
-        WebView21.CreationProperties = Nothing
-        WebView21.DefaultBackgroundColor = Color.FromArgb(CByte(248), CByte(248), CByte(248))
-        WebView21.Dock = DockStyle.Fill
-        WebView21.Location = New Point(0, 0)
-        WebView21.Name = "WebView21"
-        WebView21.Size = New Size(1176, 667)
-        WebView21.TabIndex = 0
-        WebView21.ZoomFactor = 1R
         ' 
         ' VisualStudioToolStripExtender1
         ' 
@@ -88,27 +75,32 @@ Partial Class FormMain
         ToolStripStatusLabelRightTraffic.Size = New Size(68, 17)
         ToolStripStatusLabelRightTraffic.Text = "0 ctx · 0↑ 0↓"
         ' 
+        ' DockPanel1
+        ' 
+        DockPanel1.Dock = DockStyle.Fill
+        DockPanel1.Location = New Point(0, 0)
+        DockPanel1.Name = "DockPanel1"
+        DockPanel1.Size = New Size(1176, 667)
+        DockPanel1.TabIndex = 2
+        ' 
         ' FormMain
         ' 
         AutoScaleDimensions = New SizeF(7F, 15F)
         AutoScaleMode = AutoScaleMode.Font
         BackColor = Color.FromArgb(CByte(248), CByte(248), CByte(248))
         ClientSize = New Size(1176, 689)
-        Controls.Add(WebView21)
+        Controls.Add(DockPanel1)
         Controls.Add(StatusStrip1)
         Icon = CType(resources.GetObject("$this.Icon"), Icon)
         MinimumSize = New Size(1024, 680)
         Name = "FormMain"
         StartPosition = FormStartPosition.CenterScreen
         Text = "Harness · LLM Agent 工作台"
-        CType(WebView21, ComponentModel.ISupportInitialize).EndInit()
         StatusStrip1.ResumeLayout(False)
         StatusStrip1.PerformLayout()
         ResumeLayout(False)
         PerformLayout()
     End Sub
-
-    Friend WithEvents WebView21 As Microsoft.Web.WebView2.WinForms.WebView2
     Friend WithEvents VisualStudioToolStripExtender1 As Microsoft.VisualStudio.WinForms.Docking.VisualStudioToolStripExtender
     Friend WithEvents VS2015LightTheme1 As ThemeVS2015.VS2015LightTheme
     Friend WithEvents VS2015BlueTheme1 As ThemeVS2015.VS2015BlueTheme
@@ -118,5 +110,6 @@ Partial Class FormMain
     Friend WithEvents ToolStripStatusLabel2 As ToolStripStatusLabel
     Friend WithEvents ToolStripStatusLabelRightWorkspace As ToolStripStatusLabel
     Friend WithEvents ToolStripStatusLabelRightTraffic As ToolStripStatusLabel
+    Friend WithEvents DockPanel1 As Microsoft.VisualStudio.WinForms.Docking.DockPanel
 
 End Class
