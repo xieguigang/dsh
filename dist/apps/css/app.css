@@ -1722,6 +1722,72 @@ dl.kv dd { margin: 0; word-break: break-all; }
     font-size: var(--font-size-sm);
 }
 
+.unsupported-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+/* ══ 二进制查看器 ═══════════════════════════════════════════════════ */
+
+.binary-view {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+    min-width: 0;
+}
+
+.binary-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 7px 14px;
+    font-size: var(--font-size-xs);
+    color: var(--fg-muted);
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border);
+}
+
+.binary-toolbar .grow { flex: 1 1 auto; }
+
+.binary-summary {
+    color: var(--fg);
+    white-space: nowrap;
+}
+
+.binary-range { white-space: nowrap; }
+
+.binary-jump {
+    width: 148px;
+    height: 24px;
+    padding: 0 6px;
+    font-size: var(--font-size-xs);
+}
+
+.binary-jump.invalid { border-color: var(--err); }
+
+/* 覆盖主题里 pre 的边框与 420px 上限：滚动交给 .preview-inner 统一处理 */
+.binary-dump {
+    flex: 1 0 auto;
+    margin: 0;
+    padding: 12px 16px 24px;
+    border: 0;
+    border-radius: 0;
+    max-height: none;
+    overflow: visible;
+    background: transparent;
+    white-space: pre;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    tab-size: 4;
+}
+
 /* ==========================================================================
    工具浏览器 / 工作模式 / 待办清单 / 用量抽屉（2026 新增）
    ========================================================================== */

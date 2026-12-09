@@ -509,6 +509,34 @@ Public Module UiSmokeTest
                               markdownInfo("resolved").GetValue(Of Boolean)(),
                               markdownProbe)
 
+            ' 6b5. 二进制查看：十六进制行格式、签名识别与偏移解析
+            Dim binaryProbe As String = Await EvalAsync(webView, "
+                (() => {
+                    if (!window.HarnessBinary) {
+                        return JSON.stringify({ loaded: false });
+                    }
+
+                    const bytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x41]);
+                    const line = window.HarnessBinary.dump(bytes, 0, bytes.length);
+
+                    return JSON.stringify({
+                        loaded: true,
+                        line: line.indexOf('00000000  89 50 4e 47 0d 0a 1a 0a  00 41') === 0,
+                        signature: window.HarnessBinary.signature(bytes) === 'PNG 图片',
+                        offset: window.HarnessBinary.parseOffset('0x1000') === 4096
+                    });
+                })()")
+
+            Dim binaryInfo As JsonNode = JsonNode.Parse(If(binaryProbe, "null"))
+
+            failures += Check(report, "二进制文件可十六进制查看",
+                              binaryInfo IsNot Nothing AndAlso
+                              binaryInfo("loaded").GetValue(Of Boolean)() AndAlso
+                              binaryInfo("line").GetValue(Of Boolean)() AndAlso
+                              binaryInfo("signature").GetValue(Of Boolean)() AndAlso
+                              binaryInfo("offset").GetValue(Of Boolean)(),
+                              binaryProbe)
+
             ' 6c. Office 端到端：工作区里若有 xlsx/docx/pptx，就逐个点开看预览
             Dim officeTargets As String = Await EvalAsync(webView, "
                 (() => {

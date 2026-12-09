@@ -53,6 +53,8 @@ Public Class AgentSession
     Dim _busy As Boolean
     Dim _pendingPolicy As SecurityPolicy?
     Dim _pendingMode As WorkMode?
+    ''' <summary>忙碌期间只要求“重建运行时”（例如切换工作区工具开关），本轮结束后补做。</summary>
+    Dim _rebuildPending As Boolean
     Dim _buildError As String
     Dim _lastError As String
     Dim _usageTimer As System.Threading.Timer
@@ -378,6 +380,9 @@ Public Class AgentSession
             End If
             If mode.HasValue Then
                 _pendingMode = targetMode
+            End If
+            If Not security.HasValue AndAlso Not mode.HasValue Then
+                _rebuildPending = True
             End If
 
             Return
@@ -808,12 +813,16 @@ Public Class AgentSession
 
         Dim queuedPolicy As SecurityPolicy? = _pendingPolicy
         Dim queuedMode As WorkMode? = _pendingMode
+        Dim queuedRebuild As Boolean = _rebuildPending
 
         _pendingPolicy = Nothing
         _pendingMode = Nothing
+        _rebuildPending = False
 
         If queuedPolicy.HasValue OrElse queuedMode.HasValue Then
             Call Rebuild(queuedPolicy, queuedMode)
+        ElseIf queuedRebuild Then
+            Call Rebuild()
         End If
     End Sub
 

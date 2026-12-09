@@ -335,7 +335,7 @@
         }
 
         if (!ui.selected) {
-            host.appendChild(emptyState('选择左侧的文件', '支持预览 markdown、文本与代码、JSON、CSV、HTML、图片、PDF、Excel、Word 与 PowerPoint；未登记的扩展名会按内容自动识别是否为文本。'));
+            host.appendChild(emptyState('选择左侧的文件', '支持预览 markdown、文本与代码、JSON、CSV、HTML、图片、PDF、Excel、Word 与 PowerPoint；未登记的扩展名会按内容自动识别，文本直接查看，二进制可切换到十六进制视图。'));
             return;
         }
 

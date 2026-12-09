@@ -178,6 +178,7 @@ Public Module WorkbenchSelfTest
             "js\util\dom.js",
             "js\util\markdown.js",
             "js\util\textfile.js",
+            "js\util\binary.js",
             "js\views\chat.js",
             "js\views\workspace.js",
             "js\views\skills.js",

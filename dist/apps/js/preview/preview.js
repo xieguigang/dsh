@@ -22,6 +22,9 @@
     const MAX_TABLE_ROWS = 500;
     const MAX_TABLE_COLS = 40;
 
+    /** 与宿主 AppResourceServer.MaxWorkspaceFileBytes 一致：再大的文件不会下发，无法在页面内读取。 */
+    const MAX_BINARY_BYTES = 32 * 1024 * 1024;
+
     const SHEET_EXT = ['.xlsx', '.xlsm'];
     const SHEET_LEGACY_EXT = ['.xls', '.ods'];
     const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico'];
@@ -178,7 +181,7 @@
      */
     function renderUnknown(host, entry) {
         if ((entry.size || 0) > MAX_TEXT_BYTES) {
-            return renderUnsupported(host, entry, '这类文件没有内置预览器，且超过 2 MB，不做内容识别');
+            return renderBinaryOffer(host, entry, '文件超过 2 MB，未做内容识别');
         }
 
         note(host, '正在识别文件内容…');
@@ -187,7 +190,7 @@
             const decoded = window.HarnessTextFile ? window.HarnessTextFile.read(buffer) : null;
 
             if (!decoded) {
-                return renderUnsupported(host, entry, '按内容判断这是二进制文件，无法在页面内预览');
+                return renderBinaryOffer(host, entry, '按内容判断这是二进制文件');
             }
 
             D.clear(host);
@@ -195,6 +198,155 @@
         }).catch(function (error) {
             fail(host, entry, error);
         });
+    }
+
+    /**
+     * 二进制兜底：给一个「以十六进制查看」入口，而不是只提示无法预览。
+     * 超过宿主下发上限（32 MB）时只保留「用系统程序打开」。
+     */
+    function renderBinaryOffer(host, entry, reason) {
+        D.clear(host);
+
+        const size = entry.size || 0;
+        const available = size <= MAX_BINARY_BYTES;
+        const actions = [];
+
+        if (available) {
+            actions.push(el('button', {
+                class: 'btn btn-primary',
+                text: '以十六进制查看',
+                onclick: function () { renderBinaryView(host, entry); }
+            }));
+        }
+
+        actions.push(el('button', {
+            class: 'btn',
+            text: '用系统程序打开',
+            onclick: function () { openExternal(entry.path); }
+        }));
+
+        host.appendChild(el('div', { class: 'preview-unsupported' }, [
+            el('div', { class: 'empty-icon', text: '01' }),
+            el('h2', { text: '无法在页面内预览' }),
+            el('p', { class: 'muted', text: reason }),
+            el('p', {
+                class: 'muted',
+                text: available
+                    ? '可以切换到十六进制视图，按 16 字节一组查看文件内容。'
+                    : '文件超过 32 MB，页面内不再读取。'
+            }),
+            el('p', { class: 'muted mono wrap', text: entry.path + ' · ' + D.fmtBytes(size) }),
+            el('div', { class: 'unsupported-actions' }, actions)
+        ]));
+    }
+
+    function renderBinaryView(host, entry) {
+        note(host, '正在读取二进制内容…');
+
+        fetchBuffer(entry.path).then(function (buffer) {
+            D.clear(host);
+            showBinary(host, entry, buffer);
+        }).catch(function (error) {
+            fail(host, entry, error);
+        });
+    }
+
+    /** 十六进制查看器：分页 + 偏移跳转，行格式与 hexdump -C 一致。 */
+    function showBinary(host, entry, buffer) {
+        const bytes = new Uint8Array(buffer);
+        const total = bytes.length;
+        const pageBytes = window.HarnessBinary ? window.HarnessBinary.pageBytes : 4096;
+        const pageCount = Math.max(1, Math.ceil(total / pageBytes));
+        const kind = window.HarnessBinary ? window.HarnessBinary.signature(bytes) : null;
+
+        let page = 0;
+
+        const summary = el('span', {
+            class: 'binary-summary',
+            text: (kind || '未识别的二进制内容') + ' · ' + D.fmtBytes(total)
+        });
+        const range = el('span', { class: 'binary-range mono', text: '' });
+        const prev = el('button', { class: 'btn btn-sm', text: '上一页' });
+        const next = el('button', { class: 'btn btn-sm', text: '下一页' });
+        const jump = el('input', {
+            type: 'text', class: 'binary-jump', placeholder: '偏移 0x…',
+            title: '输入十六进制（0x 前缀可省略）或十进制偏移，回车跳转'
+        });
+        const dump = el('pre', { class: 'binary-dump' });
+
+        function renderPage() {
+            if (total === 0) {
+                dump.textContent = '（空文件）';
+                range.textContent = '0 字节';
+            } else {
+                const offset = page * pageBytes;
+                const end = Math.min(offset + pageBytes, total);
+
+                dump.textContent = window.HarnessBinary ? window.HarnessBinary.dump(bytes, offset, end) : '';
+                range.textContent = '0x' + padHex(offset) + ' – 0x' + padHex(end - 1) +
+                    ' · 第 ' + (page + 1) + ' / ' + pageCount + ' 页';
+            }
+
+            prev.disabled = page <= 0;
+            next.disabled = page >= pageCount - 1;
+        }
+
+        prev.addEventListener('click', function () {
+            if (page > 0) {
+                page -= 1;
+                renderPage();
+            }
+        });
+
+        next.addEventListener('click', function () {
+            if (page < pageCount - 1) {
+                page += 1;
+                renderPage();
+            }
+        });
+
+        jump.addEventListener('keydown', function (event) {
+            if (event.key !== 'Enter') {
+                return;
+            }
+
+            const parsed = window.HarnessBinary ? window.HarnessBinary.parseOffset(jump.value) : null;
+
+            if (parsed === null) {
+                jump.classList.add('invalid');
+                jump.select();
+                return;
+            }
+
+            jump.classList.remove('invalid');
+            page = Math.min(pageCount - 1, Math.floor(parsed / pageBytes));
+            renderPage();
+            jump.blur();
+        });
+
+        host.appendChild(el('div', { class: 'binary-view' }, [
+            el('div', { class: 'binary-toolbar' }, [
+                summary,
+                el('span', { class: 'grow' }),
+                range,
+                prev,
+                next,
+                jump
+            ]),
+            dump
+        ]));
+
+        renderPage();
+    }
+
+    function padHex(value) {
+        let text = Math.max(0, value).toString(16);
+
+        while (text.length < 8) {
+            text = '0' + text;
+        }
+
+        return text;
     }
 
     function renderMarkdown(host, entry) {
