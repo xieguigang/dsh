@@ -2168,3 +2168,14 @@ dl.kv dd { margin: 0; word-break: break-all; }
     text-transform: none;
     letter-spacing: 0;
 }
+
+.mode-option:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    background: var(--bg-subtle);
+}
+
+.mode-option:disabled:hover {
+    background: var(--bg-subtle);
+    color: var(--fg-muted);
+}

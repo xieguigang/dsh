@@ -105,6 +105,19 @@ Public Module ToolCatalog
     ''' <summary>只在计划模式下注册的工作台工具。</summary>
     Private ReadOnly PlanOnlyNames As String() = {"submit_plan", "update_todos"}
 
+    ''' <summary>
+    ''' 创建技能模式允许的工具：只保留“看现有技能”和“写新技能”这几项，
+    ''' 不包含脚本执行与任何沙盒工具，避免该模式退化成通用的代码执行入口。
+    ''' </summary>
+    Private ReadOnly SkillAuthoringNames As String() = {
+        "list_skills", "load_skill", "read_skill_file", "create_skill"
+    }
+
+    ''' <summary>创建技能模式下允许的工具集合（副本，调用方可安全改写）。</summary>
+    Public Function SkillAuthoringAllowed() As HashSet(Of String)
+        Return New HashSet(Of String)(SkillAuthoringNames, StringComparer.OrdinalIgnoreCase)
+    End Function
+
     Private ReadOnly _sync As New Object()
     Private _all As List(Of ToolDescriptor)
 

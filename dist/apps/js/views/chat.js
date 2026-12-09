@@ -407,18 +407,32 @@
 
         // ---- 工作模式切换 ------------------------------------------------
 
-        function modeButton(value, label) {
-            return el('button', {
+        function modeButton(value, label, disabled) {
+            const attrs = {
                 class: 'mode-option' + (mode === value ? ' active' : ''),
-                title: modeDescription(value),
-                onclick: function () { switchMode(value); }
-            }, [label]);
+                title: disabled
+                    ? '工作区已关闭技能工具，请先在「工作区」页启用'
+                    : modeDescription(value),
+                onclick: function () {
+                    if (!disabled) {
+                        switchMode(value);
+                    }
+                }
+            };
+
+            if (disabled) {
+                attrs.disabled = true;
+            }
+
+            return el('button', attrs, [label]);
         }
 
+        const skillsOff = state.workspace && state.workspace.skillToolsEnabled === false;
         const modeSwitch = el('div', { class: 'mode-switch' }, [
             modeButton('Standard', '标准'),
             modeButton('Plan', '计划'),
-            modeButton('Ask', '问答')
+            modeButton('Ask', '问答'),
+            modeButton('SkillAuthoring', '创建技能', skillsOff)
         ]);
 
         // ---- 待办清单 ----------------------------------------------------
@@ -457,6 +471,7 @@
         switch (mode) {
             case 'Plan': return '先提问确认意图，再给出计划与待办清单，批准后才开始执行。';
             case 'Ask': return '只读问答：只读取工作区文件来回答，不写文件、不执行脚本。';
+            case 'SkillAuthoring': return '创建技能：只使用技能工具，把工作步骤整理成可复用的技能包。';
             default: return '直接开工；只有目标含糊时才提问确认方向。';
         }
     }

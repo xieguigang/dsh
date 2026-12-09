@@ -181,6 +181,35 @@
 
         scroll.appendChild(policySection);
 
+        // ── 技能工具总开关 ────────────────────────────────────────
+        const skillSection = el('div', { class: 'section' }, [
+            el('div', { class: 'section-title' }, [el('span', { text: '技能工具' })])
+        ]);
+
+        const skillEnabled = workspace.skillToolsEnabled !== false;
+        const skillInput = el('input', { type: 'checkbox', id: 'skillToolsSwitch', checked: skillEnabled });
+        const skillLabel = el('span', { text: skillEnabled ? '已启用技能工具' : '已禁用技能工具' });
+
+        skillInput.addEventListener('change', function () {
+            setSkillTools(skillInput.checked, skillLabel, skillInput);
+        });
+
+        skillSection.appendChild(el('label', {
+            class: 'switch',
+            title: '允许模型使用 list / load / read / execute / create 技能工具'
+        }, [
+            skillInput,
+            el('span', { class: 'track' }),
+            skillLabel
+        ]));
+
+        skillSection.appendChild(el('p', {
+            class: 'inline-hint',
+            text: '关闭后，模型在会话里看不到任何技能工具（包括 execute_skill_script 与 create_skill），即使 shell 被禁用也无法改用技能脚本；单个技能的启用/停用仍由「技能」页控制。'
+        }));
+
+        scroll.appendChild(skillSection);
+
         // ── 产物统计 ──────────────────────────────────────────────
         const stats = el('div', { class: 'section' }, [
             el('div', { class: 'section-title' }, [
@@ -260,6 +289,28 @@
                 return H.refresh();
             })
             .catch(H.fail);
+    }
+
+    function setSkillTools(enabled, label, input) {
+        const H = window.Harness;
+
+        H.call('workspace.skill-tools', { enabled: enabled })
+            .then(function (result) {
+                label.textContent = result.enabled ? '已启用技能工具' : '已禁用技能工具';
+                H.toast(result.enabled
+                    ? '已允许技能工具'
+                    : '已关闭技能工具（含技能脚本与创建技能）', 'ok');
+
+                return H.refresh();
+            })
+            .catch(function (error) {
+                if (input) {
+                    input.checked = !enabled;
+                }
+
+                label.textContent = !enabled ? '已启用技能工具' : '已禁用技能工具';
+                H.fail(error);
+            });
     }
 
     function reveal(target) {

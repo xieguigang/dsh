@@ -6,12 +6,14 @@ Option Infer On
 '''   <item><see cref="Standard"/> - 收到提示词后直接开工；只有目标含糊时才提问。</item>
 '''   <item><see cref="Plan"/> - 先提问澄清意图，再提交计划与 todo 清单等待用户批准，批准后逐项执行。</item>
 '''   <item><see cref="Ask"/> - 只读问答：只读取工作区内容回答问题，不写文件、不执行脚本。</item>
+'''   <item><see cref="SkillAuthoring"/> - 创建技能：只调用技能相关工具，把工作步骤整理成可复用的技能包。</item>
 ''' </list>
 ''' </summary>
 Public Enum WorkMode
     Standard
     Plan
     Ask
+    SkillAuthoring
 End Enum
 
 ''' <summary><see cref="WorkMode"/> 的文本转换（持久化与命令参数都用字符串）。</summary>
@@ -40,6 +42,8 @@ Public Module WorkModes
                 Return "计划"
             Case WorkMode.Ask
                 Return "问答"
+            Case WorkMode.SkillAuthoring
+                Return "创建技能"
             Case Else
                 Return "标准"
         End Select
@@ -52,6 +56,8 @@ Public Module WorkModes
                 Return "先提问确认意图，再给出工作计划与待办清单，等你批准后才开始执行。"
             Case WorkMode.Ask
                 Return "只读问答：只读取工作区内的文件来回答，不写文件、不执行脚本。"
+            Case WorkMode.SkillAuthoring
+                Return "创建技能：只使用技能工具，把工作步骤整理成可复用的技能包；不改工作区文件、不执行脚本。"
             Case Else
                 Return "直接按目标开工；只有当提示词含糊时才提几个问题确认方向。"
         End Select

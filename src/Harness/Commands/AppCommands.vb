@@ -119,6 +119,38 @@ Public Module AppCommands
                     "appliedImmediately", applied))
             End Function)
 
+        Call router.Register("workspace.skill-tools",
+            Function(args As JsonObject) As String
+                Dim settings As ToolSettings = context.Settings
+
+                If settings Is Nothing Then
+                    Return BridgeProtocol.Fail("open a workspace first")
+                End If
+
+                Dim enabled As Boolean = BridgeProtocol.Bool(args, "enabled", True)
+                Dim changed As Boolean = settings.SetSkillToolsEnabled(enabled)
+                Dim applied As Boolean = False
+
+                If changed AndAlso context.Current IsNot Nothing Then
+                    ' 关闭后“创建技能”模式会没有任何工具，自动退回标准模式
+                    If Not enabled AndAlso context.Current.Mode = WorkMode.SkillAuthoring Then
+                        Call context.Current.SetMode(WorkMode.Standard)
+                    Else
+                        Call context.Current.Rebuild()
+                    End If
+
+                    applied = True
+                End If
+
+                Call SessionCommands.NotifyChanged(bridge, context, "workspace.skill-tools")
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J(
+                    "enabled", settings.SkillToolsEnabled,
+                    "changed", changed,
+                    "applied", applied,
+                    "mode", If(context.Current Is Nothing, "", WorkModes.ToText(context.Current.Mode))))
+            End Function)
+
         Call router.Register("workspace.reveal",
             Function(args As JsonObject) As String
                 Dim target As String = BridgeProtocol.Str(args, "target", "workspace")

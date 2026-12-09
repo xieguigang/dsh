@@ -70,17 +70,35 @@ Public Class SkillToolHost
         End Set
     End Property
 
-    ''' <summary>把四个技能工具注册到 LLM 客户端。</summary>
-    Public Sub RegisterTo(client As LLMClient)
+    ''' <summary>
+    ''' 把技能工具注册到 LLM 客户端。
+    ''' </summary>
+    ''' <param name="allowed">
+    ''' 当前模式 / 工作区允许注册的技能工具名；<c>Nothing</c> 表示全部注册。
+    ''' 传入集合后，模型侧真正可调用的函数与系统提示词里的工具清单保持一致。
+    ''' </param>
+    Public Sub RegisterTo(client As LLMClient, Optional allowed As HashSet(Of String) = Nothing)
         If client Is Nothing Then
             Throw New ArgumentNullException(NameOf(client))
         End If
 
-        Call AddTool(client, ListSkillsModel(), AddressOf ListSkills)
-        Call AddTool(client, LoadSkillModel(), AddressOf LoadSkill)
-        Call AddTool(client, ReadSkillFileModel(), AddressOf ReadSkillFile)
-        Call AddTool(client, ExecuteScriptModel(), AddressOf ExecuteScript)
-        Call AddTool(client, CreateSkillModel(), AddressOf CreateSkillAndRefresh)
+        Call RegisterOne(client, allowed, ListSkillsModel(), AddressOf ListSkills)
+        Call RegisterOne(client, allowed, LoadSkillModel(), AddressOf LoadSkill)
+        Call RegisterOne(client, allowed, ReadSkillFileModel(), AddressOf ReadSkillFile)
+        Call RegisterOne(client, allowed, ExecuteScriptModel(), AddressOf ExecuteScript)
+        Call RegisterOne(client, allowed, CreateSkillModel(), AddressOf CreateSkillAndRefresh)
+    End Sub
+
+    Private Sub RegisterOne(client As LLMClient,
+                            allowed As HashSet(Of String),
+                            model As FunctionModel,
+                            backend As Func(Of FunctionCall, String))
+
+        If allowed IsNot Nothing AndAlso Not allowed.Contains(model.name) Then
+            Return
+        End If
+
+        Call AddTool(client, model, backend)
     End Sub
 
     ' ========================================================================

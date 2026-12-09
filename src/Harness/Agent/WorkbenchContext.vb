@@ -458,6 +458,7 @@ Public Class WorkbenchContext
             "path", _workspace,
             "exists", _workspace IsNot Nothing AndAlso Directory.Exists(_workspace),
             "security", _security.ToString(),
+            "skillToolsEnabled", If(_settings Is Nothing, True, _settings.SkillToolsEnabled),
             "recent", recent,
             "harness", harness)
 
@@ -478,6 +479,13 @@ Public Class WorkbenchContext
                 enabled = Not ToolCatalog.DefaultDisabled().Contains(item.Name, StringComparer.OrdinalIgnoreCase)
             Else
                 enabled = _settings.IsEnabled(item.Name)
+            End If
+
+            ' 工作区关闭技能工具时，技能类工具统一显示为未启用
+            If item.Source = ToolCatalog.SourceSkill AndAlso
+               (_settings Is Nothing OrElse Not _settings.SkillToolsEnabled) Then
+
+                enabled = False
             End If
 
             Call tools.Add(BridgeProtocol.J(

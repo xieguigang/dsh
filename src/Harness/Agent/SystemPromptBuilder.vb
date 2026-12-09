@@ -11,7 +11,7 @@ Imports Harness.SkillSystem
 ''' 1. **能力边界必须说清楚**：提示词里列出的工具，就是这一轮请求里真正注册的工具
 '''    （来自 <see cref="ToolSettings.EffectiveEnabled"/>）。模型不会去调用一个没列出的工具，
 '''    也不会因为「有工具但没告诉它」而浪费一轮。
-''' 2. **模式决定行为**：标准 / 计划 / 问答三种模式各自一段工作守则，见
+''' 2. **模式决定行为**：标准 / 计划 / 问答 / 创建技能四种模式各自一段工作守则，见
 '''    <see cref="AppendModeRules"/>。
 ''' 3. **静态内容在前、动态内容在后**：模型服务端的 KV 前缀缓存按前缀命中，
 '''    稳定的规则放前面、工作区路径与技能清单放后面。
@@ -85,8 +85,11 @@ Public Module SystemPromptBuilder
             End If
 
             Call sb.AppendLine()
-            Call sb.AppendLine("The skill folder is global: a skill written with create_skill is available to every later session,")
-            Call sb.AppendLine("and list_skills already shows it in this turn once create_skill returns.")
+
+            If enabled.Contains("create_skill") Then
+                Call sb.AppendLine("The skill folder is global: a skill written with create_skill is available to every later session,")
+                Call sb.AppendLine("and list_skills already shows it in this turn once create_skill returns.")
+            End If
         End If
 
         Return sb.ToString()
@@ -159,14 +162,22 @@ Public Module SystemPromptBuilder
                 Call sb.AppendLine("4. Do not start editing files before the plan is approved, and do not call submit_plan twice with identical content.")
                 Call sb.AppendLine("5. When every todo is completed, report what changed and stop.")
 
-            Case WorkMode.Ask
-                Call sb.AppendLine($"You are in **read-only Q&A mode** ({WorkModes.Label(mode)}).")
-                Call sb.AppendLine("- Inspect the workspace with the read-only tools (read / ls / glob / grep) before answering.")
-                Call sb.AppendLine("- Never modify files, never run commands, never create skills. Writes are refused by the sandbox anyway.")
-                Call sb.AppendLine("- Ground every claim in the files you actually read, and cite paths and line numbers.")
-                Call sb.AppendLine("- If the answer needs a change to the workspace, describe the change instead of applying it.")
+        Case WorkMode.Ask
+            Call sb.AppendLine($"You are in **read-only Q&A mode** ({WorkModes.Label(mode)}).")
+            Call sb.AppendLine("- Inspect the workspace with the read-only tools (read / ls / glob / grep) before answering.")
+            Call sb.AppendLine("- Never modify files, never run commands, never create skills. Writes are refused by the sandbox anyway.")
+            Call sb.AppendLine("- Ground every claim in the files you actually read, and cite paths and line numbers.")
+            Call sb.AppendLine("- If the answer needs a change to the workspace, describe the change instead of applying it.")
 
-            Case Else
+        Case WorkMode.SkillAuthoring
+            Call sb.AppendLine($"You are in **skill authoring mode** ({WorkModes.Label(mode)}).")
+            Call sb.AppendLine("- Do not modify workspace files and do not run scripts; your only job is to turn a workflow into a reusable skill package.")
+            Call sb.AppendLine("- Inspect installed skills with `list_skills` / `load_skill` (and `read_skill_file` for references), then call `create_skill` exactly once.")
+            Call sb.AppendLine("- Put the concrete, ordered steps into the execution flow, and state inputs, outputs and constraints explicitly.")
+            Call sb.AppendLine("- If a skill tool is unavailable, ask the user to enable skill tools in the workspace settings; do not look for another execution path.")
+            Call sb.AppendLine("- After `create_skill` succeeds, report the skill name and one trigger sentence; do not execute the new skill.")
+
+        Case Else
                 Call sb.AppendLine($"You are in **standard mode** ({WorkModes.Label(mode)}).")
                 Call sb.AppendLine("- Start working immediately from what the user asked; do not ask for permission to begin.")
                 Call sb.AppendLine("- Ask questions with `ask_user_question` only when the goal or the scope is genuinely ambiguous,")

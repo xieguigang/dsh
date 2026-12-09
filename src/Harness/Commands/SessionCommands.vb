@@ -214,15 +214,22 @@ Public Module SessionCommands
 
                 Dim text As String = BridgeProtocol.Str(args, "mode")
 
-                If String.IsNullOrWhiteSpace(text) Then
-                    Return BridgeProtocol.Fail("'mode' is required (Standard / Plan / Ask)")
-                End If
+        If String.IsNullOrWhiteSpace(text) Then
+            Return BridgeProtocol.Fail("'mode' is required (Standard / Plan / Ask / SkillAuthoring)")
+        End If
 
-                Dim mode As WorkMode
+        Dim mode As WorkMode
 
-                If Not [Enum].TryParse(text.Trim(), True, mode) Then
-                    Return BridgeProtocol.Fail($"unknown mode '{text}'; use Standard, Plan or Ask")
-                End If
+        If Not [Enum].TryParse(text.Trim(), True, mode) Then
+            Return BridgeProtocol.Fail($"unknown mode '{text}'; use Standard, Plan, Ask or SkillAuthoring")
+        End If
+
+        ' 技能工具在 workspace 被关闭时，“创建技能”模式没有可用的工具，直接拒绝进入
+        If mode = WorkMode.SkillAuthoring AndAlso
+           (context.Settings Is Nothing OrElse Not context.Settings.SkillToolsEnabled) Then
+
+            Return BridgeProtocol.Fail("enable skill tools in the workspace settings before switching to skill authoring mode")
+        End If
 
                 Dim applied As Boolean = context.Current.SetMode(mode)
 

@@ -358,7 +358,9 @@ Public Module UiSmokeTest
                     window.Harness.switchView('workspace');
                     return JSON.stringify({
                         policies: document.querySelectorAll('#editorBody .policy-option').length,
-                        stats: document.querySelectorAll('#editorBody .stat-card').length
+                        stats: document.querySelectorAll('#editorBody .stat-card').length,
+                        skillTools: !!document.getElementById('skillToolsSwitch'),
+                        skillToolsChecked: (document.getElementById('skillToolsSwitch') || {}).checked === true
                     });
                 })()")
 
@@ -367,6 +369,10 @@ Public Module UiSmokeTest
             failures += Check(report, "工作区视图渲染沙盒档位",
                               workspaceInfo IsNot Nothing AndAlso workspaceInfo("policies").GetValue(Of Integer)() = 3,
                               workspaceView)
+            failures += Check(report, "工作区视图渲染技能工具开关",
+                              workspaceInfo IsNot Nothing AndAlso
+                              workspaceInfo("skillTools").GetValue(Of Boolean)(),
+                              "skillToolsSwitch")
             failures += Check(report, "工作区视图渲染统计卡片",
                               workspaceInfo IsNot Nothing AndAlso workspaceInfo("stats").GetValue(Of Integer)() > 0,
                               $"{workspaceInfo?("stats")} cards")
@@ -612,6 +618,24 @@ Public Module UiSmokeTest
                               settingsInfo("integration").GetValue(Of Boolean)() AndAlso
                               settingsInfo("integrationButtons").GetValue(Of Integer)() >= 2,
                               $"{settingsInfo?("integrationButtons")} buttons")
+
+            ' 6d. 会话模式：四个模式按钮（标准 / 计划 / 问答 / 创建技能）
+            Dim modeProbe As String = Await EvalAsync(webView, "
+                (() => {
+                    window.Harness.switchView('chat');
+                    const buttons = Array.prototype.map.call(
+                        document.querySelectorAll('.mode-option'),
+                        function (button) { return button.textContent; });
+                    return JSON.stringify({ count: buttons.length, labels: buttons });
+                })()")
+
+            Dim modeInfo As JsonNode = JsonNode.Parse(If(modeProbe, "null"))
+
+            failures += Check(report, "会话视图有四个工作模式",
+                              modeInfo IsNot Nothing AndAlso
+                              modeInfo("count").GetValue(Of Integer)() = 4 AndAlso
+                              modeInfo("labels").ToString().IndexOf("创建技能", StringComparison.Ordinal) >= 0,
+                              modeProbe)
 
             ' 7. 默认档位（AskPermission）下的完整回合：弹窗出现 → 自动批准 → 脚本执行成功
             Call context.SetSecurity(SecurityPolicy.AskPermission)

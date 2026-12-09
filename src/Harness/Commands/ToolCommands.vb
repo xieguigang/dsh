@@ -108,6 +108,7 @@ Public Module ToolCommands
             "mode", WorkModes.ToText(mode),
             "modeLabel", WorkModes.Label(mode),
             "modeDescription", WorkModes.Describe(mode),
+            "skillToolsEnabled", If(context.Settings Is Nothing, True, context.Settings.SkillToolsEnabled),
             "effectiveCount", effective.Count,
             "enabledCount", enabledCount,
             "total", tools.Count,
@@ -176,7 +177,14 @@ Public Module ToolCommands
             Return Not ToolCatalog.DefaultDisabled().Contains(item.Name, StringComparer.OrdinalIgnoreCase)
         End If
 
-        Return context.Settings.IsEnabled(item.Name)
+        Dim enabled As Boolean = context.Settings.IsEnabled(item.Name)
+
+        ' 工作区关闭技能工具时，技能类工具统一显示为未启用
+        If item.Source = ToolCatalog.SourceSkill AndAlso Not context.Settings.SkillToolsEnabled Then
+            enabled = False
+        End If
+
+        Return enabled
     End Function
 
 End Module

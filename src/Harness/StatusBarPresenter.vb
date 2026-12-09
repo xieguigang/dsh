@@ -340,6 +340,8 @@ Public Class StatusBarPresenter
                 Return "计划"
             Case "ask"
                 Return "问答"
+            Case "skillauthoring"
+                Return "创建技能"
             Case Else
                 Return "标准"
         End Select
@@ -352,6 +354,8 @@ Public Class StatusBarPresenter
                 Return "先提问确认意图，再给出计划与待办清单，批准后才开始执行。"
             Case "ask"
                 Return "只读问答：只读取工作区文件来回答，不写文件、不执行脚本。"
+            Case "skillauthoring"
+                Return "创建技能：只使用技能工具把工作步骤整理成可复用的技能包。"
             Case Else
                 Return "直接开工；只有目标含糊时才提问确认方向。"
         End Select

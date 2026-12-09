@@ -265,7 +265,12 @@
             const key = 'src:' + source.key;
             const open = local.expanded.has(key);
 
-            host.appendChild(groupRow(0, key, open, source.label, enabledCount(items) + ' / ' + items.length + ' 启用'));
+            const skillOff = source.key === 'skill' && local.data.skillToolsEnabled === false;
+            const meta = skillOff
+                ? '工作区已关闭'
+                : enabledCount(items) + ' / ' + items.length + ' 启用';
+
+            host.appendChild(groupRow(0, key, open, source.label, meta));
             rendered += 1;
 
             if (!open) {
@@ -330,19 +335,39 @@
         ]);
     }
 
+    /** 工具在当前工作区 / 模式下不可用的原因（没有特殊原因时返回 null）。 */
+    function toolState(tool, ask) {
+        const data = local.data || {};
+
+        if (tool.source === 'skill' && data.skillToolsEnabled === false) {
+            return { cls: 'tree-meta warn', text: '工作区已关闭' };
+        }
+
+        if (!tool.enabled) {
+            return { cls: 'tree-meta warn', text: '已禁用' };
+        }
+
+        if (ask && !tool.readonlySafe) {
+            return { cls: 'tree-meta err', text: '问答不可用' };
+        }
+
+        if (data.mode === 'SkillAuthoring' && !tool.effective) {
+            return { cls: 'tree-meta err', text: '当前模式不可用' };
+        }
+
+        return null;
+    }
+
     function toolRow(tool, depth, ask) {
         const active = local.selected === tool.name;
         const disabled = !tool.enabled;
-        const askBlocked = ask && !tool.readonlySafe;
+        const state = toolState(tool, ask);
         let metaClass = 'tree-meta';
         let metaText = (tool.parameters || []).length + ' 参数';
 
-        if (disabled) {
-            metaClass = 'tree-meta warn';
-            metaText = '已禁用';
-        } else if (askBlocked) {
-            metaClass = 'tree-meta err';
-            metaText = '问答不可用';
+        if (state) {
+            metaClass = state.cls;
+            metaText = state.text;
         }
 
         return el('div', {
@@ -372,16 +397,13 @@
         items.forEach(function (tool) {
             const active = local.selected === tool.name;
             const disabled = !tool.enabled;
-            const askBlocked = ask && !tool.readonlySafe;
+            const state = toolState(tool, ask);
             let metaClass = 'tree-meta';
             let metaText = sourceLabel(tool.source) + ' / ' + (tool.category || '');
 
-            if (disabled) {
-                metaClass = 'tree-meta warn';
-                metaText = '已禁用';
-            } else if (askBlocked) {
-                metaClass = 'tree-meta err';
-                metaText = '问答不可用';
+            if (state) {
+                metaClass = state.cls;
+                metaText = state.text;
             }
 
             host.appendChild(el('div', {
@@ -444,7 +466,10 @@
                 statCard('当前模式生效', num(data.effectiveCount), data.modeLabel + '模式'),
                 statCard('会话模式', data.modeLabel || '标准', data.modeDescription || '')
             ]),
-            el('p', { class: 'inline-hint', text: '提示：写文件 / 执行命令 / 外网访问类工具默认关闭，需要在这里手动打开；打开后仍会经过沙盒权限弹窗。' })
+            el('p', { class: 'inline-hint', text: '提示：写文件 / 执行命令 / 外网访问类工具默认关闭，需要在这里手动打开；打开后仍会经过沙盒权限弹窗。' }),
+            local.data && local.data.skillToolsEnabled === false
+                ? el('p', { class: 'inline-hint', text: '工作区已关闭技能工具：list / load / read / execute / create_skill 都不会注册给模型。可到「工作区」页重新启用。' })
+                : null
         ]);
     }
 
@@ -458,6 +483,9 @@
 
     function renderDetail(tool) {
         const ask = isAskMode();
+        const data = local.data || {};
+        const skillBlocked = tool.source === 'skill' && data.skillToolsEnabled === false;
+        const narrowed = (ask || data.mode === 'SkillAuthoring') && !tool.effective;
         const header = el('div', { class: 'detail-header' }, [
             el('div', {}, [
                 el('h2', { class: 'section-title', text: tool.name }),
@@ -466,10 +494,16 @@
                     el('span', { class: 'chip chip-outline', text: tool.source === 'sandbox' ? '沙盒工具' : tool.source === 'skill' ? '技能工具' : '工作台工具' }),
                     tool.destructive ? el('span', { class: 'chip chip-warn', text: '会写文件 / 执行代码' }) : null,
                     tool.readonlySafe ? el('span', { class: 'chip chip-ok', text: '问答模式可用' }) : el('span', { class: 'chip chip-err', text: '问答模式不可用' }),
-                    ask && !tool.effective ? el('span', { class: 'chip chip-err', text: '当前模式未注册' }) : null
+                    skillBlocked ? el('span', { class: 'chip chip-warn', text: '工作区已关闭技能工具' }) : null,
+                    narrowed && !skillBlocked ? el('span', { class: 'chip chip-err', text: '当前模式未注册' }) : null
                 ])
             ]),
-            tool.togglable ? renderSwitch(tool) : el('span', { class: 'chip chip-outline', text: '由所属插件控制' })
+            tool.togglable
+                ? renderSwitch(tool)
+                : el('span', {
+                    class: 'chip ' + (skillBlocked ? 'chip-warn' : 'chip-outline'),
+                    text: skillBlocked ? '工作区已关闭技能工具' : '由所属插件控制'
+                })
         ]);
 
         const body = [

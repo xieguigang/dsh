@@ -132,7 +132,7 @@ Public Class AgentSession
         End Get
     End Property
 
-    ''' <summary>当前工作模式（标准 / 计划 / 问答）。</summary>
+    ''' <summary>当前工作模式（标准 / 计划 / 问答 / 创建技能）。</summary>
     Public ReadOnly Property Mode As WorkMode
         Get
             Return _mode
@@ -272,8 +272,11 @@ Public Class AgentSession
                 Call memory.Load()
             End If
 
-            Dim tools As New SkillToolHost(box, _catalog, _push)
-            Call tools.RegisterTo(llm)
+        Dim tools As New SkillToolHost(box, _catalog, _push)
+
+        ' 只注册当前模式 / 工作区允许的技能工具：
+        ' 关闭技能工具时这里一个都不注册，create_skill 也只在“创建技能”模式出现。
+        Call tools.RegisterTo(llm, enabled)
 
             ' 沙盒工具按工作区设置注册。create_skill 由技能宿主提供（带日志、事件与技能重扫），
             ' 这里必须剔除，否则同名 schema 会出现两次、函数注册表被覆盖。

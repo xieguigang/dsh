@@ -1064,6 +1064,35 @@ Public Module WorkbenchSelfTest
         Dim standardSet As HashSet(Of String) = settings.EffectiveEnabled(WorkMode.Standard)
 
         Call Check("standard mode hides plan tools", Not standardSet.Contains("submit_plan"), Nothing)
+        Call Check("standard mode hides create_skill", Not standardSet.Contains("create_skill"), Nothing)
+        Call Check("ask mode hides create_skill", Not askSet.Contains("create_skill"), Nothing)
+
+        Dim authoringSet As HashSet(Of String) = settings.EffectiveEnabled(WorkMode.SkillAuthoring)
+
+        Call Check("authoring mode keeps create_skill", authoringSet.Contains("create_skill"), Nothing)
+        Call Check("authoring mode keeps list_skills", authoringSet.Contains("list_skills"), Nothing)
+        Call Check("authoring mode keeps load_skill", authoringSet.Contains("load_skill"), Nothing)
+        Call Check("authoring mode keeps read_skill_file", authoringSet.Contains("read_skill_file"), Nothing)
+        Call Check("authoring mode drops execute_skill_script", Not authoringSet.Contains("execute_skill_script"), Nothing)
+        Call Check("authoring mode drops sandbox tools",
+                   Not authoringSet.Contains("read") AndAlso Not authoringSet.Contains("write"), Nothing)
+        Call Check("authoring mode drops plan tools", Not authoringSet.Contains("submit_plan"), Nothing)
+
+        Call Check("skill tools enabled by default", settings.SkillToolsEnabled, Nothing)
+        Call Check("disable skill tools", settings.SetSkillToolsEnabled(False), Nothing)
+
+        Dim disabledReload As New ToolSettings(workspace)
+
+        Call Check("skill tool switch persists", Not disabledReload.SkillToolsEnabled, Nothing)
+        Call Check("disabled skill tools drop list_skills",
+                   Not disabledReload.EffectiveEnabled(WorkMode.Standard).Contains("list_skills"), Nothing)
+        Call Check("disabled skill tools drop execute_skill_script",
+                   Not disabledReload.EffectiveEnabled(WorkMode.Standard).Contains("execute_skill_script"), Nothing)
+        Call Check("disabled skill tools drop create_skill",
+                   Not disabledReload.EffectiveEnabled(WorkMode.SkillAuthoring).Contains("create_skill"), Nothing)
+
+        Call settings.SetSkillToolsEnabled(True)
+        Call Check("enable skill tools", settings.SkillToolsEnabled, Nothing)
     End Sub
 
     ' ========================================================================
@@ -1150,8 +1179,9 @@ Public Module WorkbenchSelfTest
             End Sub
         Dim broker As New PermissionBroker(sink, Function() False)
         Dim config As New LLMConfig With {.provider = "ollama", .model = "selftest-model"}
+        Dim settings As New ToolSettings(workspace)
         Dim session As New AgentSession(store, meta, SecurityPolicy.FullControls, config, "selftest.ini", catalog,
-                                        sink, broker)
+                                        sink, broker, settings:=settings)
 
         Try
             Call Check("agent session builds", session.EnsureBuilt(), session.BuildError)
@@ -1168,7 +1198,11 @@ Public Module WorkbenchSelfTest
             Call Check("standard session hides shell by default", Not names.Contains("shell"), Nothing)
             Call Check("standard session hides plan tools", Not names.Contains("submit_plan"), Nothing)
             Call Check("standard session keeps skill tools", names.Contains("list_skills"), Nothing)
-            Call Check("standard session keeps create_skill", names.Contains("create_skill"), Nothing)
+            Call Check("standard session drops create_skill", Not names.Contains("create_skill"), Nothing)
+
+            Dim registered As HashSet(Of String) = RegisteredToolNames(session.Client)
+
+            Call Check("standard client omits create_skill", Not registered.Contains("create_skill"), Nothing)
 
             Call Check("session summary reports tools", session.Stats()("toolsEnabled") IsNot Nothing, Nothing)
 
@@ -1186,10 +1220,52 @@ Public Module WorkbenchSelfTest
             Call Check("ask session drops write", Not session.EffectiveToolNames().Contains("write"), Nothing)
             Call Check("ask session drops ask_user_question", Not session.EffectiveToolNames().Contains("ask_user_question"), Nothing)
             Call Check("ask session drops plan tools", Not session.EffectiveToolNames().Contains("submit_plan"), Nothing)
+
+            Call session.SetMode(WorkMode.SkillAuthoring)
+
+            Dim authoring As String() = session.EffectiveToolNames()
+            Dim authoringClient As HashSet(Of String) = RegisteredToolNames(session.Client)
+
+            Call Check("authoring session builds", String.IsNullOrEmpty(session.BuildError), session.BuildError)
+            Call Check("authoring session keeps create_skill", authoring.Contains("create_skill"), Nothing)
+            Call Check("authoring session keeps list_skills", authoring.Contains("list_skills"), Nothing)
+            Call Check("authoring session drops execute_skill_script", Not authoring.Contains("execute_skill_script"), Nothing)
+            Call Check("authoring session drops read", Not authoring.Contains("read"), Nothing)
+            Call Check("authoring client registers create_skill", authoringClient.Contains("create_skill"), Nothing)
+            Call Check("authoring client omits execute_skill_script", Not authoringClient.Contains("execute_skill_script"), Nothing)
+
+            ' 工作区关闭技能工具：同一个 settings 实例，Rebuild 后客户端里不应再有任何技能函数
+            Call settings.SetSkillToolsEnabled(False)
+            Call session.Rebuild()
+
+            Dim blocked As String() = session.EffectiveToolNames()
+            Dim blockedClient As HashSet(Of String) = RegisteredToolNames(session.Client)
+
+            Call Check("disabled workspace drops skill tools", Not blocked.Contains("list_skills"), Nothing)
+            Call Check("disabled workspace omits skill functions", Not blockedClient.Contains("list_skills"), Nothing)
+            Call Check("disabled workspace omits create_skill function", Not blockedClient.Contains("create_skill"), Nothing)
+
+            Call settings.SetSkillToolsEnabled(True)
+            Call session.Rebuild()
         Finally
             Call session.Close()
         End Try
     End Sub
+
+    ''' <summary>真正注册到 LLM 客户端的函数名（用于验证注册过滤，而不只是 EffectiveEnabled）。</summary>
+    Private Function RegisteredToolNames(client As LLMClient) As HashSet(Of String)
+        Dim names As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+
+        If client IsNot Nothing AndAlso client.tools IsNot Nothing Then
+            For Each tool In client.tools
+                If tool IsNot Nothing AndAlso tool.[function] IsNot Nothing Then
+                    Call names.Add(tool.[function].name)
+                End If
+            Next
+        End If
+
+        Return names
+    End Function
 
     ' ========================================================================
     ' 14. 会话回放与思考链
