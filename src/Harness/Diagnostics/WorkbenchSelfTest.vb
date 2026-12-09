@@ -142,6 +142,8 @@ Public Module WorkbenchSelfTest
 
         Call RunSection("18. JavaScript 脚本工具", Sub() TestScriptTools(workspace, catalog))
 
+        Call RunSection("19. LLM 运行参数", Sub() TestAgentRuntimeSettings(workspace))
+
         Call Section("结论")
         Call _report.AppendLine($"- 断言：{_checks} 条，失败 {_failures} 条")
         Call _report.AppendLine($"- DebugAudit 记录的失败计数：{DebugAudit.FailureCount}")
@@ -1739,6 +1741,59 @@ function selftest_echo(text, times) {
         End Try
 
         Call ScriptToolRegistry.Clear()
+    End Sub
+
+    ''' <summary>
+    ''' LLM 运行参数：默认值、持久化、边界夹取与快照结构。
+    ''' </summary>
+    Private Sub TestAgentRuntimeSettings(workspace As String)
+        Dim file As String = IO.Path.Combine(workspace, ".harness", "agent.json")
+
+        If IO.File.Exists(file) Then
+            Call IO.File.Delete(file)
+        End If
+
+        Dim settings As New AgentRuntimeSettings(workspace)
+
+        Call Check("runtime settings fall back to defaults",
+                   settings.Temperature = AgentRuntimeSettings.DefaultTemperature AndAlso
+                   settings.MaxRounds = AgentRuntimeSettings.DefaultMaxRounds AndAlso
+                   settings.MaxContextTokens = AgentRuntimeSettings.DefaultMaxContextTokens,
+                   settings.ToJson().ToJsonString())
+
+        Call settings.Update(0.8, 120, 64000)
+        Call settings.Save()
+
+        Dim reloaded As New AgentRuntimeSettings(workspace)
+
+        Call Check("runtime settings persist",
+                   reloaded.Temperature = 0.8 AndAlso
+                   reloaded.MaxRounds = 120 AndAlso
+                   reloaded.MaxContextTokens = 64000,
+                   reloaded.ToJson().ToJsonString())
+
+        Call Check("runtime settings are clamped",
+                   AgentRuntimeSettings.ClampTemperature(9) = 2 AndAlso
+                   AgentRuntimeSettings.ClampTemperature(-1) = 0 AndAlso
+                   AgentRuntimeSettings.ClampRounds(0) = 1 AndAlso
+                   AgentRuntimeSettings.ClampRounds(9999) = 500 AndAlso
+                   AgentRuntimeSettings.ClampContext(1) = 4096 AndAlso
+                   AgentRuntimeSettings.ClampContext(99999999) = 2000000,
+                   "temperature 0..2 / rounds 1..500 / context 4096..2000000")
+
+        Dim payload As JsonObject = settings.ToJson()
+
+        Call Check("runtime settings payload exposes defaults and file",
+                   BridgeProtocol.Str(payload, "file") = file AndAlso
+                   payload("defaults") IsNot Nothing AndAlso
+                   payload("limits") IsNot Nothing,
+                   payload.ToJsonString())
+
+        ' 恢复默认，避免把测试值留给后续用例
+        Call settings.Update(AgentRuntimeSettings.DefaultTemperature,
+                             AgentRuntimeSettings.DefaultMaxRounds,
+                             AgentRuntimeSettings.DefaultMaxContextTokens)
+        Call settings.Save()
     End Sub
 
     ''' <summary>跑一个小节；小节内部抛异常时记一条失败，而不是中断整份报告。</summary>

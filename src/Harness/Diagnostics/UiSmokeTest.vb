@@ -627,7 +627,10 @@ Public Module UiSmokeTest
                         model: (document.getElementById('cfgModel')||{}).value,
                         save: !!document.querySelector('#editorBody .btn-primary'),
                         integration: !!document.getElementById('integrationSection'),
-                        integrationButtons: document.querySelectorAll('#integrationSection button').length
+                        integrationButtons: document.querySelectorAll('#integrationSection button').length,
+                        temperature: !!document.getElementById('cfgTemperature'),
+                        maxRounds: !!document.getElementById('cfgMaxRounds'),
+                        maxContext: !!document.getElementById('cfgMaxContext')
                     });
                 })()")
 
@@ -646,6 +649,63 @@ Public Module UiSmokeTest
                               settingsInfo("integration").GetValue(Of Boolean)() AndAlso
                               settingsInfo("integrationButtons").GetValue(Of Integer)() >= 2,
                               $"{settingsInfo?("integrationButtons")} buttons")
+
+            failures += Check(report, "设置视图提供运行参数表单",
+                              settingsInfo IsNot Nothing AndAlso
+                              settingsInfo("temperature").GetValue(Of Boolean)() AndAlso
+                              settingsInfo("maxRounds").GetValue(Of Boolean)() AndAlso
+                              settingsInfo("maxContext").GetValue(Of Boolean)(),
+                              settingsView)
+
+            ' 6c2. 运行参数：保存后快照立即反映新值，随后恢复原值
+            Await EvalAsync(webView, "
+                (() => {
+                    window.__harnessRuntime = 'pending';
+
+                    const agent = window.Harness.state.agent || {};
+                    const before = agent.maxRounds || 40;
+                    const target = before + 17;
+
+                    window.Harness.call('agent.settings.save', {
+                        temperature: agent.temperature,
+                        maxRounds: target,
+                        maxContextTokens: agent.maxContextTokens
+                    }).then(function (saved) {
+                        return window.Harness.call('app.snapshot').then(function (snapshot) {
+                            window.__harnessRuntime = JSON.stringify({
+                                target: target,
+                                saved: saved.agent.maxRounds,
+                                snapshot: snapshot.agent.maxRounds,
+                                session: (snapshot.session && snapshot.session.maxRounds) || -1
+                            });
+
+                            return window.Harness.call('agent.settings.save', {
+                                temperature: saved.agent.temperature,
+                                maxRounds: before,
+                                maxContextTokens: saved.agent.maxContextTokens
+                            });
+                        });
+                    }).catch(function (error) {
+                        window.__harnessRuntime = JSON.stringify({
+                            error: String((error && error.message) || error)
+                        });
+                    });
+
+                    return 'started';
+                })()")
+
+            Await Task.Delay(1800)
+
+            Dim runtimeProbe As String = Await EvalAsync(webView, "window.__harnessRuntime || ''")
+            Dim runtimeInfo As JsonObject = TryCast(JsonNode.Parse(If(runtimeProbe, "null")), JsonObject)
+
+            failures += Check(report, "运行参数可保存并生效",
+                              runtimeInfo IsNot Nothing AndAlso
+                              runtimeInfo.ContainsKey("saved") AndAlso
+                              runtimeInfo("saved").GetValue(Of Integer)() = runtimeInfo("target").GetValue(Of Integer)() AndAlso
+                              runtimeInfo("snapshot").GetValue(Of Integer)() = runtimeInfo("target").GetValue(Of Integer)() AndAlso
+                              runtimeInfo("session").GetValue(Of Integer)() = runtimeInfo("target").GetValue(Of Integer)(),
+                              runtimeProbe)
 
             ' 6d. 会话模式：四个模式按钮（标准 / 计划 / 问答 / 创建技能）
             Dim modeProbe As String = Await EvalAsync(webView, "

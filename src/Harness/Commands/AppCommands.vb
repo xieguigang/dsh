@@ -264,6 +264,40 @@ Public Module AppCommands
                 Return BridgeProtocol.Ok(BridgeProtocol.J("file", configFile))
             End Function)
 
+        ' ---------------------------------------------------------------- agent runtime
+        Call router.Register("agent.settings.save",
+            Function(args As JsonObject) As String
+                Dim settings As AgentRuntimeSettings = context.Agent
+
+                If settings Is Nothing Then
+                    Return BridgeProtocol.Fail("请先打开一个工作区")
+                End If
+
+                Dim temperature As Double = ParseDouble(BridgeProtocol.Str(args, "temperature"), settings.Temperature)
+                Dim rounds As Integer = ParseInt(BridgeProtocol.Str(args, "maxRounds"), settings.MaxRounds)
+                Dim contextTokens As Integer = ParseInt(BridgeProtocol.Str(args, "maxContextTokens"), settings.MaxContextTokens)
+
+                Call settings.Update(temperature, rounds, contextTokens)
+                Call settings.Save()
+
+                Dim applied As Boolean = False
+
+                If context.Current IsNot Nothing Then
+                    ' 先写进会话对象再重建，否则新运行时仍然带旧上限
+                    Call context.ApplyAgentSettings(context.Current)
+                    Call context.Current.Rebuild()
+                    applied = True
+                End If
+
+                Call bridge.Push(BridgeProtocol.EventStatus, BridgeProtocol.J(
+                    "reason", "agent.settings.changed",
+                    "file", settings.Path))
+
+                Return BridgeProtocol.Ok(BridgeProtocol.J(
+                    "agent", settings.ToJson(),
+                    "applied", applied))
+            End Function)
+
         ' 资源管理器右键菜单：注册 / 取消注册 / 查询状态
         Call router.Register("integration.status",
             Function(args As JsonObject) As String
@@ -298,5 +332,28 @@ Public Module AppCommands
             End Function)
 
     End Sub
+
+    ''' <summary>解析页面传来的数字；空值或非法值沿用当前设置。</summary>
+    Private Function ParseDouble(text As String, fallback As Double) As Double
+        Dim value As Double
+
+        If Double.TryParse(If(text, ""), Globalization.NumberStyles.Float,
+                           Globalization.CultureInfo.InvariantCulture, value) Then
+            Return value
+        End If
+
+        Return fallback
+    End Function
+
+    Private Function ParseInt(text As String, fallback As Integer) As Integer
+        Dim value As Integer
+
+        If Integer.TryParse(If(text, ""), Globalization.NumberStyles.Integer,
+                            Globalization.CultureInfo.InvariantCulture, value) Then
+            Return value
+        End If
+
+        Return fallback
+    End Function
 
 End Module

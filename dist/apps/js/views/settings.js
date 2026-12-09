@@ -45,6 +45,17 @@
             ])
         ]));
 
+        const agent = state.agent || {};
+
+        content.appendChild(el('div', { class: 'list-item', style: { marginTop: '4px' } }, [
+            el('div', { class: 'list-item-title', text: '运行参数' }),
+            el('div', { class: 'list-item-meta' }, [
+                el('span', { text: '温度 ' + (agent.temperature !== undefined ? agent.temperature : '—') }),
+                el('span', { text: '· 轮次 ' + (agent.maxRounds !== undefined ? agent.maxRounds : '—') }),
+                el('span', { text: '· 上下文 ' + (agent.maxContextTokens !== undefined ? D.fmtNumber(agent.maxContextTokens) : '—') })
+            ])
+        ]));
+
         host.appendChild(content);
 
         host.appendChild(el('div', { class: 'sidebar-note' }, [
@@ -171,6 +182,97 @@
         }));
 
         scroll.appendChild(section);
+
+        // 运行参数：温度 / 最大轮次 / 上下文预算（工作区级，保存在 .harness\agent.json）
+        const runtime = state.agent || {};
+        const defaults = runtime.defaults || { temperature: 0.2, maxRounds: 40, maxContextTokens: 128000 };
+        const limits = runtime.limits || {};
+        const temperatureLimit = limits.temperature || {};
+        const roundsLimit = limits.maxRounds || {};
+        const contextLimit = limits.maxContextTokens || {};
+
+        const runtimeSection = el('div', { class: 'section' });
+
+        runtimeSection.appendChild(el('div', { class: 'section-title' }, [
+            el('span', { text: '运行参数' }),
+            el('span', {
+                class: 'chip chip-outline',
+                text: runtime.file ? '工作区设置' : '默认值'
+            })
+        ]));
+
+        const temperature = el('input', {
+            type: 'number', id: 'cfgTemperature', min: String(temperatureLimit.min !== undefined ? temperatureLimit.min : 0),
+            max: String(temperatureLimit.max !== undefined ? temperatureLimit.max : 2), step: '0.1',
+            value: String(runtime.temperature !== undefined ? runtime.temperature : defaults.temperature)
+        });
+
+        const maxRounds = el('input', {
+            type: 'number', id: 'cfgMaxRounds', min: String(roundsLimit.min !== undefined ? roundsLimit.min : 1),
+            max: String(roundsLimit.max !== undefined ? roundsLimit.max : 500), step: '1',
+            value: String(runtime.maxRounds !== undefined ? runtime.maxRounds : defaults.maxRounds)
+        });
+
+        const maxContext = el('input', {
+            type: 'number', id: 'cfgMaxContext', min: String(contextLimit.min !== undefined ? contextLimit.min : 4096),
+            max: String(contextLimit.max !== undefined ? contextLimit.max : 2000000), step: '1024',
+            value: String(runtime.maxContextTokens !== undefined ? runtime.maxContextTokens : defaults.maxContextTokens)
+        });
+
+        const runtimeForm = el('div', { class: 'form-grid' });
+
+        runtimeForm.appendChild(el('label', { text: '温度' }));
+        runtimeForm.appendChild(el('div', { class: 'field-row' }, [
+            temperature,
+            el('span', { class: 'inline-hint', text: '0 更确定，2 更发散；默认 ' + defaults.temperature })
+        ]));
+
+        runtimeForm.appendChild(el('label', { text: '最大轮次' }));
+        runtimeForm.appendChild(el('div', { class: 'field-row' }, [
+            maxRounds,
+            el('span', {
+                class: 'inline-hint',
+                text: '一次生成最多允许的工具调用轮数；默认 ' + defaults.maxRounds + '，复杂任务可调到 80–200'
+            })
+        ]));
+
+        runtimeForm.appendChild(el('label', { text: '上下文预算' }));
+        runtimeForm.appendChild(el('div', { class: 'field-row' }, [
+            maxContext,
+            el('span', { class: 'inline-hint', text: 'token 数；默认 ' + D.fmtNumber(defaults.maxContextTokens) })
+        ]));
+
+        runtimeSection.appendChild(runtimeForm);
+
+        runtimeSection.appendChild(el('div', { class: 'form-actions' }, [
+            el('button', {
+                class: 'btn btn-primary',
+                onclick: function () {
+                    saveRuntime(temperature.value, maxRounds.value, maxContext.value);
+                }
+            }, ['保存运行参数并重建运行时']),
+            el('button', {
+                class: 'btn btn-outline',
+                onclick: function () {
+                    temperature.value = defaults.temperature;
+                    maxRounds.value = defaults.maxRounds;
+                    maxContext.value = defaults.maxContextTokens;
+                }
+            }, ['填入默认值'])
+        ]));
+
+        runtimeSection.appendChild(el('div', {
+            class: 'inline-hint',
+            style: { marginTop: '10px' },
+            text: '轮次用尽时这一轮会以「工具轮次用完」结束；提高上限可以让复杂任务继续。参数保存在当前工作区的 .harness\\agent.json，' +
+                '保存后立即重建运行时，从下一轮请求开始生效。'
+        }));
+
+        if (runtime.file) {
+            runtimeSection.appendChild(el('p', { class: 'inline-hint mono wrap', text: runtime.file }));
+        }
+
+        scroll.appendChild(runtimeSection);
 
         // 摘要模型（可选）：会话标题 / 左侧目录标题
         const summarySection = el('div', { class: 'section' });
@@ -362,6 +464,23 @@
         }).then(function (result) {
             H.toast('配置已保存到 ' + result.file, 'ok');
             H.state.llm = result.llm;
+
+            return H.refresh();
+        }).catch(H.fail);
+    }
+
+    function saveRuntime(temperature, maxRounds, maxContextTokens) {
+        const H = window.Harness;
+
+        H.call('agent.settings.save', {
+            temperature: temperature,
+            maxRounds: maxRounds,
+            maxContextTokens: maxContextTokens
+        }).then(function (result) {
+            H.state.agent = result.agent;
+            H.toast('运行参数已保存：温度 ' + result.agent.temperature +
+                '，最大轮次 ' + result.agent.maxRounds +
+                '，上下文 ' + D.fmtNumber(result.agent.maxContextTokens), 'ok');
 
             return H.refresh();
         }).catch(H.fail);

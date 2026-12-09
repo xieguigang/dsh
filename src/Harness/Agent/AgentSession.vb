@@ -1086,6 +1086,8 @@ Public Class AgentSession
             "provider", If(_config.provider, ""),
             "configFile", _configFile,
             "temperature", Temperature,
+            "maxRounds", MaxRounds,
+            "maxContextTokens", MaxContextTokens,
             "buildError", _buildError,
             "lastError", _lastError)
 

@@ -2456,3 +2456,22 @@ dl.kv dd { margin: 0; word-break: break-all; }
 }
 
 .sidebar-note.warn { color: var(--warn); }
+
+/* ══ 设置页：运行参数表单 ═══════════════════════════════════════════ */
+
+.field-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.form-grid .field-row input[type="number"] {
+    width: 110px;
+    flex: 0 0 auto;
+}
+
+.field-row .inline-hint {
+    flex: 1 1 auto;
+    min-width: 0;
+}

@@ -48,6 +48,7 @@
         skills: [],
         tools: [],
         llm: {},
+        agent: {},
         transcript: null,
         plan: null,
         usage: null,
@@ -113,6 +114,10 @@
         state.skills = snapshot.skills || [];
         state.tools = snapshot.tools || state.tools || [];
         state.llm = snapshot.llm || {};
+
+        if (snapshot.agent) {
+            state.agent = snapshot.agent;
+        }
 
         if (state.session) {
             state.plan = state.session.plan || null;

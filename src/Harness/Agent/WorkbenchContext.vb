@@ -53,6 +53,7 @@ Public Class WorkbenchContext
     Dim _workspace As String
     Dim _security As SecurityPolicy = SecurityPolicy.AskPermission
     Dim _settings As ToolSettings
+    Dim _agent As AgentRuntimeSettings
     Dim _disposed As Boolean
 
     Public Sub New(bridge As WebBridge)
@@ -140,6 +141,13 @@ Public Class WorkbenchContext
     Public ReadOnly Property Settings As ToolSettings
         Get
             Return _settings
+        End Get
+    End Property
+
+    ''' <summary>当前工作区的 LLM 运行参数（温度 / 轮次 / 上下文预算）；未打开时为 Nothing。</summary>
+    Public ReadOnly Property Agent As AgentRuntimeSettings
+        Get
+            Return _agent
         End Get
     End Property
 
@@ -262,6 +270,7 @@ Public Class WorkbenchContext
         _store = New SessionStore(full)
         _logs = New ToolCallLogReader(full)
         _settings = New ToolSettings(full)
+        _agent = New AgentRuntimeSettings(full)
         _broker.Workspace = full
 
         Call TouchRecent(full)
@@ -288,6 +297,7 @@ Public Class WorkbenchContext
         _store = Nothing
         _logs = Nothing
         _settings = Nothing
+        _agent = Nothing
 
         Call ScriptToolRegistry.Clear()
 
@@ -541,6 +551,7 @@ Public Class WorkbenchContext
             "skills", skills,
             "tools", tools,
             "llm", _config.Snapshot(),
+            "agent", If(_agent Is Nothing, Nothing, _agent.ToJson()),
             "pendingPermissions", pending)
     End Function
 
@@ -563,7 +574,7 @@ Public Class WorkbenchContext
 
         Dim config As LLMConfig = _config.Load()
 
-        Return New AgentSession(
+        Dim session As New AgentSession(
             _store,
             meta,
             _security,
@@ -576,7 +587,25 @@ Public Class WorkbenchContext
             _questions,
             _planBroker,
             _summarizer)
+
+        Call ApplyAgentSettings(session)
+
+        Return session
     End Function
+
+    ''' <summary>
+    ''' 把工作区的运行参数写进会话对象。修改参数后必须先调用它再 Rebuild，
+    ''' 否则重建出的运行时仍然是旧的上限。
+    ''' </summary>
+    Public Sub ApplyAgentSettings(session As AgentSession)
+        If session Is Nothing OrElse _agent Is Nothing Then
+            Return
+        End If
+
+        session.Temperature = _agent.Temperature
+        session.MaxRounds = _agent.MaxRounds
+        session.MaxContextTokens = _agent.MaxContextTokens
+    End Sub
 
     Private Sub CloseCurrent()
         If _current IsNot Nothing Then
