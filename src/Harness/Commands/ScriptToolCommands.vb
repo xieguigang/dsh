@@ -51,26 +51,45 @@ Public Module ScriptToolCommands
                     Return BridgeProtocol.Fail("the script source is empty")
                 End If
 
-                Dim syntax As String = ScriptToolLoader.CheckSyntax(sourceText)
+                ' 新建时按 language 选扩展名；编辑时沿用原文件
+                Dim language As String = ScriptLanguages.Normalize(BridgeProtocol.Str(args, "language"))
+                Dim requested As String = BridgeProtocol.Str(args, "file")
+                Dim extension As String = If(String.IsNullOrWhiteSpace(requested),
+                                              ScriptLanguages.ExtensionFor(language),
+                                              Path.GetExtension(requested.Trim()))
+
+                If Not (String.Equals(extension, ".js", StringComparison.OrdinalIgnoreCase) OrElse
+                        String.Equals(extension, ".lua", StringComparison.OrdinalIgnoreCase)) Then
+                    Return BridgeProtocol.Fail("脚本扩展名只支持 .js 与 .lua")
+                End If
+
+                ' 编辑已有文件时以扩展名为准（新建时来自 language）
+                language = If(String.Equals(extension, ".lua", StringComparison.OrdinalIgnoreCase),
+                              ScriptLanguages.Lua, ScriptLanguages.JavaScript)
+
+                Dim draft As String = If(String.IsNullOrWhiteSpace(requested), "draft" & extension, requested.Trim())
+                Dim syntax As String = ScriptToolLoader.CheckSyntax(sourceText, draft)
 
                 If syntax IsNot Nothing Then
                     Return BridgeProtocol.Fail("语法错误：" & syntax)
                 End If
 
                 Dim folder As String = ScriptToolRegistry.FolderOf(workspace)
-                Dim requested As String = BridgeProtocol.Str(args, "file")
-                Dim parsed As ScriptToolParseResult = ScriptToolLoader.Parse(sourceText, If(requested, "draft.js"))
+                Dim parsed As ScriptToolParseResult = ScriptToolLoader.Parse(sourceText, draft)
 
                 If parsed.Tools.Count = 0 Then
-                    Return BridgeProtocol.Fail(
+                    Dim hint As String = If(language = ScriptLanguages.Lua,
+                        "没有找到带 LuaDoc 的顶层函数：说明来自 --- 注释，参数来自 ---@param",
                         "没有找到带 JSDoc 的顶层函数：工具说明与参数表都来自 /** ... */ 注释，请补上再保存")
+
+                    Return BridgeProtocol.Fail(hint)
                 End If
 
                 Dim target As String
 
                 If String.IsNullOrWhiteSpace(requested) Then
                     ' 新建：用第一个函数名做文件名
-                    target = ResolveScriptFile(folder, parsed.Tools(0).Name & ".js")
+                    target = ResolveScriptFile(folder, parsed.Tools(0).Name & extension)
 
                     If target Is Nothing Then
                         Return BridgeProtocol.Fail("cannot derive a valid script file name")
@@ -122,6 +141,8 @@ Public Module ScriptToolCommands
                 Return BridgeProtocol.Ok(BridgeProtocol.J(
                     "file", Path.GetFileName(target),
                     "folder", folder,
+                    "language", If(Path.GetExtension(target).Equals(".lua", StringComparison.OrdinalIgnoreCase),
+                                   ScriptLanguages.Lua, ScriptLanguages.JavaScript),
                     "tools", ToolArray(saved),
                     "errors", StringArray(saved.Errors)))
             End Function)
@@ -186,7 +207,7 @@ Public Module ScriptToolCommands
             Return Nothing
         End If
 
-        If Not name.EndsWith(".js", StringComparison.OrdinalIgnoreCase) Then
+        If Not ScriptLanguages.IsSupported(name) Then
             Return Nothing
         End If
 

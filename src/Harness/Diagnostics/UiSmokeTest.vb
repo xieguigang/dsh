@@ -875,7 +875,8 @@ Public Module UiSmokeTest
                     const state = {
                         editor: !!input,
                         template: !!input && String(input.value || '').indexOf('function new_tool') >= 0,
-                        cancel: !!cancel
+                        cancel: !!cancel,
+                        language: !!document.getElementById('scriptLanguage')
                     };
 
                     if (cancel) {
@@ -956,6 +957,67 @@ Public Module UiSmokeTest
                               scriptToolInfo("editable").GetValue(Of Boolean)() AndAlso
                               scriptToolInfo("params").GetValue(Of Integer)() = 1,
                               scriptToolProbe)
+
+            failures += Check(report, "脚本编辑器提供语言选择",
+                              scriptEditorInfo IsNot Nothing AndAlso
+                              scriptEditorInfo("language").GetValue(Of Boolean)(),
+                              scriptEditor)
+
+            ' 6h. Lua 脚本工具：language=lua 保存 → 目录里是 .lua → 删除
+            Await EvalAsync(webView, "
+                (() => {
+                    window.__harnessLuaTool = 'pending';
+
+                    const source = [
+                        '--- 冒烟测试用的 Lua 回显工具。',
+                        '---',
+                        '---@param text string 要回显的文本。',
+                        '---@return string',
+                        'function harness_smoke_lua(text)',
+                        '    return ""lua:"" .. text',
+                        'end'
+                    ].join('\n');
+
+                    window.Harness.call('scripttool.save', { language: 'lua', source: source })
+                        .then(function (saved) {
+                            return window.Harness.call('tool.list').then(function (list) {
+                                const found = (list.tools || []).filter(function (tool) {
+                                    return tool.name === 'harness_smoke_lua';
+                                })[0];
+
+                                window.__harnessLuaTool = JSON.stringify({
+                                    file: saved.file,
+                                    language: saved.language,
+                                    listed: !!found,
+                                    scriptPath: found ? String(found.scriptPath || '') : '',
+                                    params: found ? (found.parameters || []).length : -1
+                                });
+
+                                return window.Harness.call('scripttool.delete', { file: saved.file });
+                            });
+                        })
+                        .catch(function (error) {
+                            window.__harnessLuaTool = JSON.stringify({
+                                error: String((error && error.message) || error)
+                            });
+                        });
+
+                    return 'started';
+                })()")
+
+            Await Task.Delay(2500)
+
+            Dim luaToolProbe As String = Await EvalAsync(webView, "window.__harnessLuaTool || ''")
+            Dim luaToolInfo As JsonObject = TryCast(JsonNode.Parse(If(luaToolProbe, "null")), JsonObject)
+
+            failures += Check(report, "Lua 脚本工具可保存并出现在目录",
+                              luaToolInfo IsNot Nothing AndAlso
+                              luaToolInfo.ContainsKey("listed") AndAlso
+                              luaToolInfo("listed").GetValue(Of Boolean)() AndAlso
+                              luaToolInfo("language").ToString() = "lua" AndAlso
+                              luaToolInfo("scriptPath").ToString().EndsWith(".lua", StringComparison.OrdinalIgnoreCase) AndAlso
+                              luaToolInfo("params").GetValue(Of Integer)() = 1,
+                              luaToolProbe)
 
             Await EvalAsync(webView, "(() => { window.Harness.switchView('chat'); return 'ok'; })()")
 

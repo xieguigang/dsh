@@ -2475,3 +2475,9 @@ dl.kv dd { margin: 0; word-break: break-all; }
     flex: 1 1 auto;
     min-width: 0;
 }
+
+.script-language {
+    height: 26px;
+    padding: 0 6px;
+    font-size: var(--font-size-xs);
+}

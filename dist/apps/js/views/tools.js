@@ -30,23 +30,39 @@
         { key: 'script', label: '脚本工具' }
     ];
 
-    /** 新建脚本时的模板：演示 JSDoc、参数与可用的全局对象。 */
-    const SCRIPT_TEMPLATE = [
-        '/**',
-        ' * 说明这个工具做什么、什么时候使用。',
-        ' *',
-        ' * @param {string} folder 相对工作区的目录，例如 "src"。',
-        ' * @param {number} [limit=10] 最多返回多少项。',
-        ' * @returns {string} 返回给模型的文本或 JSON。',
-        ' */',
-        'function new_tool(folder, limit) {',
-        "    const target = path.join(harness.workspace, folder || '.');",
-        '    const names = fs.readdirSync(target).slice(0, Number(limit) || 10);',
-        '',
-        "    return folder + ' 下前 ' + names.length + ' 项：' + names.join(', ');",
-        '}',
-        ''
-    ].join('\n');
+    /** 新建脚本时的模板：分别演示 JSDoc 与 LuaDoc，以及可用的宿主对象。 */
+    const SCRIPT_TEMPLATES = {
+        javascript: [
+            '/**',
+            ' * 说明这个工具做什么、什么时候使用。',
+            ' *',
+            ' * @param {string} folder 相对工作区的目录，例如 "src"。',
+            ' * @param {number} [limit=10] 最多返回多少项。',
+            ' * @returns {string} 返回给模型的文本或 JSON。',
+            ' */',
+            'function new_tool(folder, limit) {',
+            "    const target = path.join(harness.workspace, folder || '.');",
+            '    const names = fs.readdirSync(target).slice(0, Number(limit) || 10);',
+            '',
+            "    return folder + ' 下前 ' + names.length + ' 项：' + names.join(', ');",
+            '}',
+            ''
+        ].join('\n'),
+
+        lua: [
+            '--- 说明这个工具做什么、什么时候使用。',
+            '---',
+            '---@param folder string 相对工作区的目录，例如 "src"。',
+            '---@param limit? number 最多返回多少项（可选）。',
+            '---@return string 返回给模型的文本或 JSON。',
+            'function new_tool(folder, limit)',
+            '    local target = (harness.workspace or "") .. "\\\\" .. (folder or ".")',
+            '    local count = limit or 10',
+            '    return folder .. " 下最多 " .. tostring(count) .. " 项，工作区：" .. target',
+            'end',
+            ''
+        ].join('\n')
+    };
 
     // ==================================================================
     // 数据
@@ -548,6 +564,10 @@
                                 tool.source === 'script' ? '脚本工具' : '工作台工具'
                     }),
                     tool.destructive ? el('span', { class: 'chip chip-warn', text: '会写文件 / 执行代码' }) : null,
+                    tool.editable ? el('span', {
+                        class: 'chip',
+                        text: /\.lua$/i.test(tool.scriptPath || '') ? 'Lua' : 'JavaScript'
+                    }) : null,
                     tool.readonlySafe ? el('span', { class: 'chip chip-ok', text: '问答模式可用' }) : el('span', { class: 'chip chip-err', text: '问答模式不可用' }),
                     skillBlocked ? el('span', { class: 'chip chip-warn', text: '工作区已关闭技能工具' }) : null,
                     narrowed && !skillBlocked ? el('span', { class: 'chip chip-err', text: '当前模式未注册' }) : null
@@ -656,9 +676,11 @@
         ]);
     }
 
-    function startCreate() {
+    function startCreate(language) {
+        const target = language === 'lua' ? 'lua' : 'javascript';
+
         local.editor = {
-            file: '', source: SCRIPT_TEMPLATE,
+            file: '', source: SCRIPT_TEMPLATES[target], language: target,
             error: null, saving: false, loading: false, isNew: true
         };
         local.selected = null;
@@ -675,7 +697,10 @@
         }
 
         local.editor = {
-            file: file, source: '', error: null, saving: false, loading: true, isNew: false
+            file: file,
+            source: '',
+            language: /\.lua$/i.test(file) ? 'lua' : 'javascript',
+            error: null, saving: false, loading: true, isNew: false
         };
         window.Harness.render();
 
@@ -716,7 +741,11 @@
         editor.error = null;
         window.Harness.render();
 
-        window.Harness.call('scripttool.save', { file: editor.file || '', source: editor.source })
+        window.Harness.call('scripttool.save', {
+            file: editor.file || '',
+            language: editor.language || 'javascript',
+            source: editor.source
+        })
             .then(function (result) {
                 if (local.editor !== editor) {
                     return;
@@ -772,10 +801,14 @@
 
     function renderScriptEditor() {
         const editor = local.editor;
+        const language = editor.language === 'lua' ? 'lua' : 'javascript';
+
         const textarea = el('textarea', {
             class: 'script-editor-input',
             spellcheck: 'false',
-            placeholder: '// 在这里编写 JavaScript 工具函数'
+            placeholder: language === 'lua'
+                ? '-- 在这里编写 Lua 工具函数（--- 注释 + ---@param）'
+                : '// 在这里编写 JavaScript 工具函数（/** ... */ JSDoc）'
         });
 
         textarea.value = editor.source;
@@ -783,15 +816,42 @@
             editor.source = textarea.value;
         });
 
+        const selector = el('select', { id: 'scriptLanguage', class: 'script-language', title: '脚本语言' }, [
+            el('option', { value: 'javascript', selected: language === 'javascript' }, ['JavaScript']),
+            el('option', { value: 'lua', selected: language === 'lua' }, ['Lua'])
+        ]);
+
+        selector.addEventListener('change', function () {
+            const next = selector.value === 'lua' ? 'lua' : 'javascript';
+
+            editor.language = next;
+
+            // 只有内容还是模板时才替换，避免覆盖用户已经写好的代码
+            const wasTemplate = Object.keys(SCRIPT_TEMPLATES).some(function (key) {
+                return editor.source === SCRIPT_TEMPLATES[key];
+            });
+
+            if (wasTemplate) {
+                editor.source = SCRIPT_TEMPLATES[next];
+            }
+
+            window.Harness.render();
+        });
+
         const header = el('div', { class: 'view-header' }, [
             el('div', { class: 'view-title' }, [
                 el('h1', { text: editor.isNew ? '新建脚本工具' : '编辑 ' + editor.file }),
                 el('span', {
                     class: 'sub',
-                    text: editor.isNew ? '保存后按 JSDoc 自动注册' : '保存后立即重新加载工具目录'
+                    text: editor.isNew
+                        ? '保存后按 JSDoc / LuaDoc 自动注册'
+                        : (language === 'lua' ? 'Lua · 保存后立即重新加载' : 'JavaScript · 保存后立即重新加载')
                 })
             ]),
             el('div', { class: 'view-actions' }, [
+                editor.isNew
+                    ? selector
+                    : el('span', { class: 'chip chip-outline', text: language === 'lua' ? 'Lua' : 'JavaScript' }),
                 el('button', {
                     class: 'btn btn-sm', text: '取消',
                     onclick: function () { cancelEditor(); }
@@ -810,8 +870,9 @@
             editor.loading ? el('p', { class: 'preview-note', text: '正在读取脚本…' }) : null,
             el('p', {
                 class: 'inline-hint',
-                text: '工具名 = 顶层函数名；说明与参数来自函数上方的 JSDoc（@param / @returns）。' +
-                    '脚本在宿主进程内运行，可用 fs / path / Buffer 与 harness.workspace，权限与工作台相同，请只保存可信代码。'
+                text: '工具名 = 顶层函数名；说明与参数来自 JSDoc（/** @param */）或 LuaDoc（---@param name type）。' +
+                    '脚本在宿主进程内运行，JavaScript 可用 fs / path / Buffer，Lua 可用 io / os，二者都可读 harness.workspace；' +
+                    '权限与工作台相同，请只保存可信代码。'
             }),
             textarea
         ]);

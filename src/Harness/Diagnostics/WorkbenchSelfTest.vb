@@ -1646,6 +1646,24 @@ function selftest_echo(text, times) {
 }
 ", New UTF8Encoding(False))
 
+        Dim luaFile As String = IO.Path.Combine(folder, "selftest_lua.lua")
+
+        Call File.WriteAllText(luaFile, "
+--- 回显一段文本（Lua 版）。
+---
+---@param text string 要回显的文本。
+---@param times? number 重复次数。
+---@return string
+function selftest_lua_echo(text, times)
+    return text .. ' x' .. (times or 1)
+end
+
+--- 返回一个表，验证 JSON 序列化。
+function selftest_lua_table()
+    return { name = 'x', items = {1, 2, 3}, ok = true }
+end
+", New UTF8Encoding(False))
+
         Call ScriptToolRegistry.Refresh(workspace)
 
         Dim item As ToolDescriptor = ToolCatalog.Find("selftest_echo")
@@ -1696,7 +1714,8 @@ function selftest_echo(text, times) {
                     Dim registered As HashSet(Of String) = RegisteredToolNames(session.Client)
 
                     Call Check("script tool is registered on the llm client",
-                               registered.Contains("selftest_echo"), String.Join(", ", registered))
+                               registered.Contains("selftest_echo") AndAlso registered.Contains("selftest_lua_echo"),
+                               String.Join(", ", registered))
                 End If
             Finally
                 Try
@@ -1719,6 +1738,38 @@ function selftest_echo(text, times) {
         Call Check("script syntax errors are reported",
                    ScriptToolLoader.CheckSyntax("function bad(") IsNot Nothing, Nothing)
 
+        ' ---------------- Lua 工具 ----------------
+        Dim luaTool As ScriptedTool = ScriptToolRegistry.Find("selftest_lua_echo")
+
+        Call Check("lua tool appears with its language",
+                   luaTool IsNot Nothing AndAlso luaTool.Language = ScriptLanguages.Lua AndAlso
+                   luaTool.Parameters.Count = 2 AndAlso
+                   luaTool.Parameters(0).Name = "text" AndAlso luaTool.Parameters(0).Required AndAlso
+                   luaTool.Parameters(0).Type = "string" AndAlso
+                   Not luaTool.Parameters(1).Required AndAlso luaTool.Parameters(1).Type = "number",
+                   If(luaTool Is Nothing, "null", luaTool.Language & " / " & String.Join("; ", luaTool.Parameters.Select(
+                       Function(p As ScriptedToolParameter) $"{p.Name}/{p.Type}/req={p.Required}"))))
+
+        Dim luaResult As String = ScriptToolRuntime.Execute(
+            luaTool, New Dictionary(Of String, String) From {{"text", "hi"}, {"times", "3"}}, workspace)
+
+        Call Check("lua tool runs with arguments", luaResult = "hi x3", luaResult)
+
+        Dim luaFallback As String = ScriptToolRuntime.Execute(
+            luaTool, New Dictionary(Of String, String) From {{"text", "hi"}}, workspace)
+
+        Call Check("lua tool treats a missing optional as nil", luaFallback = "hi x1", luaFallback)
+
+        Dim luaTable As String = ScriptToolRuntime.Execute(
+            ScriptToolRegistry.Find("selftest_lua_table"), New Dictionary(Of String, String), workspace)
+
+        Call Check("lua table result is serialized as json",
+                   luaTable.Contains("""items"":[1,2,3]") AndAlso luaTable.Contains("""ok"":true"),
+                   luaTable)
+
+        Call Check("lua syntax errors are reported",
+                   ScriptToolLoader.CheckSyntax("function bad(", "draft.lua") IsNot Nothing, Nothing)
+
         ' 同名工具：后来的文件应被忽略并记录一条错误
         Dim duplicate As String = IO.Path.Combine(folder, "duplicate.js")
 
@@ -1737,6 +1788,7 @@ function selftest_echo(text, times) {
         Try
             Call File.Delete(duplicate)
             Call File.Delete(scriptFile)
+            Call File.Delete(luaFile)
         Catch
         End Try
 
